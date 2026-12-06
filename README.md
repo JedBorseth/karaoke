@@ -45,6 +45,9 @@ The QR code points phones at the TV page's own origin. When the TV loads the
 page from `localhost`, phones can't reach that, so pass the machine's LAN
 address: `/tv?join=http://192.168.1.20:3000` (the page warns until you do).
 
+For a dedicated Linux box plugged into the TV with USB microphones, see
+[scripts/tv/README.md](scripts/tv/README.md) for the kiosk installer.
+
 - API docs (Scalar): http://localhost:3000/docs
 - OpenAPI spec: http://localhost:3000/openapi.json
 - Set `KARAOKE_CATALOG=memory` to run against the built-in seed catalog with no network access (defaults to `youtube`, backed by YouTube Music via `youtubei.js`).
@@ -71,6 +74,7 @@ apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
                   Story/HtmlScene/HtmlPlay; App.play.test.ts drives the whole
                   app against the real server handlers in process.
 scripts/systemd/  user units for this server's helpers (PO token server)
+scripts/tv/       TV kiosk installer, uninstaller, templates and setup guide
 ```
 
 Effect UI is a preview and isn't on npm: `@effect/ui`, `@effect/ui-kit` and

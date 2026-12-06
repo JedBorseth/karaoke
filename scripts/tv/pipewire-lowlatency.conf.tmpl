@@ -1,0 +1,11 @@
+# Low-latency clock for karaoke, installed by scripts/tv/install.sh.
+# PipeWire moves audio through the graph in blocks called quanta. The default
+# is 1024 frames (21.3 ms at 48 kHz); this asks for 128 frames (2.7 ms),
+# allows down to 64 (1.3 ms), and caps at 256 (5.3 ms).
+context.properties = {
+    default.clock.rate          = 48000
+    default.clock.allowed-rates = [ 48000 ]
+    default.clock.quantum       = 128
+    default.clock.min-quantum   = 64
+    default.clock.max-quantum   = 256
+}
