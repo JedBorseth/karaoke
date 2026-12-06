@@ -15,8 +15,8 @@ body {
 }
 
 /*
- * Karaoke word wipe. A mount sets --wipe (0% to 100%) on each word from the
- * playback clock; the gradient repaints on the compositor without a render.
+ * Karaoke word wipe. The FollowSongClock mount sets --wipe (0% to 100%) on
+ * each word from the song clock; the gradient repaints without a render.
  */
 .lyric-word {
   background-image: linear-gradient(90deg, var(--color-spot) var(--wipe, 0%), rgb(255 255 255 / 0.85) var(--wipe, 0%));
@@ -41,4 +41,55 @@ body {
 
 .mic-meter-peak {
   left: clamp(0%, var(--peak, 0%), 99%);
+}
+
+/*
+ * The TV's lyrics panel (src/tv/TvShell.ts). FollowSongClock marks each line
+ * past, active or next, and slides the list so the line being sung sits near
+ * the top of the window: the sung line springs to full size and brightness,
+ * the lines already sung dim further than the ones to come.
+ */
+.lyrics-window {
+  position: relative;
+  height: 14rem;
+  overflow: hidden;
+}
+
+.lyric-lines {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  transition: transform 700ms cubic-bezier(0.2, 0.9, 0.25, 1.06);
+  will-change: transform;
+}
+
+.lyric-line {
+  opacity: 0.55;
+  transform: scale(0.92);
+  transform-origin: 0 50%;
+  transition:
+    opacity 450ms ease,
+    transform 600ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.lyric-line[data-state="active"] {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.lyric-line[data-state="past"] {
+  opacity: 0.3;
+}
+
+/* FollowSongClock sets --song-progress on the panel. */
+.song-progress-fill {
+  width: var(--song-progress, 0%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lyric-lines,
+  .lyric-line {
+    transition: none;
+  }
 }
