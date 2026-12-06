@@ -1,6 +1,6 @@
+import type { SongNotFound } from "@karaoke/api"
+import { type Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound } from "@karaoke/api"
 import { Context, DateTime, Effect, Layer } from "effect"
-import { type Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound } from "../domain/Queue.ts"
-import type { SongNotFound } from "../domain/Song.ts"
 import { Songs } from "./Songs.ts"
 
 export class Queue extends Context.Service<

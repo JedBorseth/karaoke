@@ -1,0 +1,24 @@
+{
+  "name": "@karaoke/server",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch src/main.ts",
+    "start": "node src/main.ts",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "smoke": "cd ../.. && .github/scripts/smoke.sh"
+  },
+  "dependencies": {
+    "@karaoke/api": "workspace:*",
+    "@effect/platform-node": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/vitest": "catalog:",
+    "@types/node": "^26.6.11",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}

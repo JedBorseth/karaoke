@@ -6,7 +6,7 @@ port="${1:-3999}"
 base="http://127.0.0.1:${port}"
 log="$(mktemp)"
 
-PORT="$port" node src/main.ts >"$log" 2>&1 &
+PORT="$port" node apps/server/src/main.ts >"$log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 

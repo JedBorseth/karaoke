@@ -2,7 +2,7 @@ import { createServer } from "node:http"
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node"
 import { Layer } from "effect"
 import { HttpRouter } from "effect/http"
-import { Routes } from "./server/http.ts"
+import { Routes } from "./http.ts"
 
 const port = Number(process.env.PORT ?? 3000)
 

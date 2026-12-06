@@ -7,7 +7,7 @@ When a task changes files in this repository, finish it with the [ship-pr](.agen
 ## Project conventions
 
 - Backend is an [Effect](https://effect.website) v4 `HttpApi`. Effect v4's APIs differ from v3 and from most examples online: before using an unfamiliar API, read the examples bundled in `node_modules/effect/ai-docs/src/` (HTTP servers: `51_http-server/`, testing: `09_testing/`).
-- `src/api/` is the API contract shared with clients. Keep server-only code out of it.
-- Domain errors are `Schema.TaggedError`s with an `httpApiStatus`; add them to the endpoint's `error` in `src/api/Api.ts`.
-- Every endpoint gets a test in `test/` using `HttpApiTest` (see `test/api.test.ts`).
+- pnpm workspace: `packages/api` (`@karaoke/api`) is the API contract (HttpApi definition, schemas, errors) shared by the server and every client. Keep server-only and browser-only code out of it. `apps/server` is the Effect server.
+- Domain errors are `Schema.TaggedError`s with an `httpApiStatus`; add them to the endpoint's `error` in `packages/api/src/Api.ts`.
+- Every endpoint gets a test in `apps/server/test/` using `HttpApiTest` (see `apps/server/test/api.test.ts`).
 - Before pushing, run `pnpm check` (typecheck, Biome lint/format, tests). `pnpm lint:fix` applies formatting.
