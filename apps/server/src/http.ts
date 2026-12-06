@@ -9,6 +9,7 @@ import { PrefetcherLive } from "./audio/prefetch.ts"
 import { QueuePrefetchLive } from "./audio/queuePrefetch.ts"
 import { AudioRoutes } from "./audio/routes.ts"
 import { Catalog } from "./catalog/index.ts"
+import { Database } from "./db/Database.ts"
 import { Lrclib, queryOf } from "./lyrics/lrclib.ts"
 import { TimedLyrics, TimedLyricsLive, TimedLyricsMemory } from "./lyrics/service.ts"
 import { Queue } from "./Queue.ts"
@@ -123,7 +124,11 @@ const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(
 )
 
 /**
- * Full server routes. Shares one `Queue.layerMemory` across the HTTP handlers
- * and `QueuePrefetchLive`; requires `Catalog` and Node services.
+ * Full server routes. Shares one SQLite-backed `Queue` (in `KARAOKE_DATA_DIR`)
+ * across the HTTP handlers and `QueuePrefetchLive`; requires `Catalog` and
+ * Node services.
  */
-export const Routes = Layer.mergeAll(ServerApiRoutes, DocsRoute, AudioServing).pipe(Layer.provide(Queue.layerMemory))
+export const Routes = Layer.mergeAll(ServerApiRoutes, DocsRoute, AudioServing).pipe(
+  Layer.provide(Queue.layerSqlite),
+  Layer.provide(Database.layer)
+)

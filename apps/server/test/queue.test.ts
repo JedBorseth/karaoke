@@ -1,0 +1,242 @@
+import { mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { NodeServices } from "@effect/platform-node"
+import { assert, describe, it } from "@effect/vitest"
+import { type QueueEntry, Song, SongId } from "@karaoke/api"
+import { ConfigProvider, DateTime, Effect, Exit, Layer, Schema } from "effect"
+import { TestClock } from "effect/testing"
+import { Catalog } from "../src/catalog/index.ts"
+import { DATABASE_FILE, Database, openDatabase, userVersion } from "../src/db/Database.ts"
+import { MIGRATIONS, type Migration } from "../src/db/migrations.ts"
+import { Queue, type SungSong } from "../src/Queue.ts"
+
+const Songs: ReadonlyArray<Song> = [
+  new Song({
+    videoId: SongId.make("fJ9rUzIMcZQ"),
+    title: "Bohemian Rhapsody",
+    artists: [{ name: "Queen", id: "UCiMhD4jzUqG-IgPzUmmytRQ" }],
+    album: { name: "A Night at the Opera" },
+    durationSeconds: 355,
+    artworkUrl: "https://example.com/art.jpg"
+  }),
+  new Song({ videoId: SongId.make("FTQbiNvZqaY"), title: "Africa", artists: [{ name: "Toto" }] }),
+  new Song({ videoId: SongId.make("YQHsXMglC9A"), title: "Hello", artists: [{ name: "Adele" }], durationSeconds: 295 })
+]
+const bohemian = SongId.make("fJ9rUzIMcZQ")
+const africa = SongId.make("FTQbiNvZqaY")
+const hello = SongId.make("YQHsXMglC9A")
+
+const TestCatalog = Catalog.makeMemoryLayer(Songs)
+
+/** A temp directory removed with the test's scope. */
+const tempDir = Effect.acquireRelease(
+  Effect.sync(() => mkdtempSync(join(tmpdir(), "karaoke-db-"))),
+  (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true }))
+)
+
+const tableNames = (db: DatabaseSync) =>
+  Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ name: Schema.String })))(
+    db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()
+  ).map((row) => row.name)
+
+/** An entry's fields as plain data, so two reads of it compare equal. */
+const plain = (entry: QueueEntry) => ({
+  id: entry.id,
+  singer: entry.singer,
+  song: entry.song,
+  queuedAt: DateTime.toEpochMillis(entry.queuedAt)
+})
+const plainSung = (sung: SungSong) => ({ ...plain(sung.entry), sungAt: DateTime.toEpochMillis(sung.sungAt) })
+
+describe("Database migrations", () => {
+  it.effect("a new database runs every migration and has the queue tables", () =>
+    Effect.gen(function* () {
+      const { connection } = yield* openDatabase(":memory:")
+      assert.strictEqual(userVersion(connection), MIGRATIONS.length)
+      assert.includeMembers(tableNames(connection), ["queue_entries", "queue_singers", "queue_sung"])
+    })
+  )
+
+  it.effect("runs only the migrations a database has not run, in order", () =>
+    Effect.gen(function* () {
+      const file = join(yield* tempDir, "test.sqlite")
+      const first: ReadonlyArray<Migration> = [{ name: "a", sql: "CREATE TABLE a (x INTEGER) STRICT" }]
+      const both: ReadonlyArray<Migration> = [
+        ...first,
+        { name: "b", sql: "CREATE TABLE b (y INTEGER) STRICT; INSERT INTO a VALUES (1)" }
+      ]
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { connection } = yield* openDatabase(file, first)
+          assert.strictEqual(userVersion(connection), 1)
+          assert.deepStrictEqual(tableNames(connection), ["a"])
+        })
+      )
+      // Re-running migration "a" would fail: the table exists.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const { connection } = yield* openDatabase(file, both)
+          assert.strictEqual(userVersion(connection), 2)
+          assert.deepStrictEqual(tableNames(connection), ["a", "b"])
+          assert.deepStrictEqual(connection.prepare("SELECT x FROM a").all(), [{ x: 1 }])
+        })
+      )
+    })
+  )
+
+  it.effect("a failing migration rolls back and leaves the version where it was", () =>
+    Effect.gen(function* () {
+      const file = join(yield* tempDir, "test.sqlite")
+      const broken: ReadonlyArray<Migration> = [
+        { name: "ok", sql: "CREATE TABLE a (x INTEGER) STRICT" },
+        { name: "broken", sql: "CREATE TABLE b (y INTEGER) STRICT; NOT SQL" }
+      ]
+      const exit = yield* Effect.scoped(openDatabase(file, broken)).pipe(Effect.exit)
+      assert.isTrue(Exit.isFailure(exit))
+
+      const db = new DatabaseSync(file)
+      try {
+        assert.strictEqual(userVersion(db), 1)
+        assert.deepStrictEqual(tableNames(db), ["a"])
+      } finally {
+        db.close()
+      }
+    })
+  )
+
+  it.effect("refuses a database from a newer server", () =>
+    Effect.gen(function* () {
+      const file = join(yield* tempDir, "test.sqlite")
+      const db = new DatabaseSync(file)
+      db.exec(`PRAGMA user_version = ${MIGRATIONS.length + 1}`)
+      db.close()
+      const exit = yield* Effect.scoped(openDatabase(file)).pipe(Effect.exit)
+      assert.isTrue(Exit.isFailure(exit))
+    })
+  )
+
+  it.effect("Database.layer opens karaoke.sqlite in KARAOKE_DATA_DIR, in WAL mode", () =>
+    Effect.gen(function* () {
+      const dir = join(yield* tempDir, "nested", "data")
+      const env = ConfigProvider.layer(ConfigProvider.fromEnv({ env: { KARAOKE_DATA_DIR: dir } }))
+      yield* Effect.gen(function* () {
+        const { connection } = yield* Database
+        assert.strictEqual(connection.location(), join(dir, DATABASE_FILE))
+        assert.deepStrictEqual(connection.prepare("PRAGMA journal_mode").get(), { journal_mode: "wal" })
+      }).pipe(Effect.provide(Database.layer.pipe(Layer.provide(env), Layer.provide(NodeServices.layer))))
+    })
+  )
+})
+
+const queueLayers = {
+  memory: Queue.layerMemory.pipe(Layer.provide(TestCatalog)),
+  sqlite: Queue.layerSqlite.pipe(Layer.provide(TestCatalog), Layer.provide(Database.layerMemory))
+}
+
+for (const [name, layer] of Object.entries(queueLayers)) {
+  describe(`Queue (${name})`, () => {
+    it.effect("enqueues, removes and pops in order, and remembers singers and sung songs", () =>
+      Effect.gen(function* () {
+        const queue = yield* Queue
+        const a = yield* queue.enqueue({ singer: "Ana", songId: bohemian })
+        yield* TestClock.adjust("1 second")
+        const b = yield* queue.enqueue({ singer: "Ben", songId: africa })
+        yield* TestClock.adjust("1 second")
+        const c = yield* queue.enqueue({ singer: "Ana", songId: hello })
+        assert.deepStrictEqual((yield* queue.list).map(plain), [a, b, c].map(plain))
+
+        yield* queue.remove(b.id)
+        yield* TestClock.adjust("1 second")
+        const popped = yield* queue.next
+        assert.deepStrictEqual(plain(popped), plain(a))
+        assert.deepStrictEqual((yield* queue.list).map(plain), [plain(c)])
+
+        assert.deepStrictEqual(yield* queue.singers, ["Ana", "Ben"])
+        assert.deepStrictEqual((yield* queue.recentlySung).map(plainSung), [{ ...plain(a), sungAt: 3000 }])
+
+        const missing = yield* queue.remove(b.id).pipe(Effect.flip)
+        assert.strictEqual(missing._tag, "QueueEntryNotFound")
+        yield* queue.next
+        const empty = yield* queue.next.pipe(Effect.flip)
+        assert.strictEqual(empty._tag, "QueueEmpty")
+        assert.deepStrictEqual(
+          (yield* queue.recentlySung).map((sung) => sung.entry.id),
+          [c.id, a.id]
+        )
+      }).pipe(Effect.provide(layer))
+    )
+  })
+}
+
+describe("Queue (sqlite file)", () => {
+  it.effect("survives a restart: the queue, singers and sung songs come back", () =>
+    Effect.gen(function* () {
+      const file = join(yield* tempDir, DATABASE_FILE)
+      const open = () => Queue.layerSqlite.pipe(Layer.provide(TestCatalog), Layer.provide(Database.layerFile(file)))
+
+      const before = yield* Effect.gen(function* () {
+        const queue = yield* Queue
+        const first = yield* queue.enqueue({ singer: "Ana", songId: bohemian })
+        yield* TestClock.adjust("1 minute")
+        yield* queue.enqueue({ singer: "Ben", songId: africa })
+        yield* queue.enqueue({ singer: "Cy", songId: hello })
+        yield* queue.next
+        return {
+          first,
+          list: (yield* queue.list).map(plain),
+          singers: yield* queue.singers,
+          sung: (yield* queue.recentlySung).map(plainSung)
+        }
+      }).pipe(Effect.provide(open()))
+
+      assert.strictEqual(before.list.length, 2)
+      assert.deepStrictEqual(before.sung, [{ ...plain(before.first), sungAt: 60_000 }])
+
+      yield* Effect.gen(function* () {
+        const queue = yield* Queue
+        assert.deepStrictEqual((yield* queue.list).map(plain), before.list)
+        assert.deepStrictEqual(yield* queue.singers, before.singers)
+        assert.deepStrictEqual((yield* queue.recentlySung).map(plainSung), before.sung)
+        // The full song, optional fields and all, comes back as a `Song`.
+        assert.instanceOf((yield* queue.recentlySung)[0]?.entry.song, Song)
+        assert.deepStrictEqual((yield* queue.recentlySung)[0]?.entry.song, Songs[0])
+
+        // New entries go after the restored ones.
+        const added = yield* queue.enqueue({ singer: "Di", songId: bohemian })
+        assert.deepStrictEqual(
+          (yield* queue.list).map((entry) => entry.id),
+          [...before.list.map((entry) => entry.id), added.id]
+        )
+      }).pipe(Effect.provide(open()))
+    })
+  )
+
+  it.effect("skips a row that no longer decodes instead of failing to start", () =>
+    Effect.gen(function* () {
+      const file = join(yield* tempDir, DATABASE_FILE)
+      const open = () => Queue.layerSqlite.pipe(Layer.provide(TestCatalog), Layer.provide(Database.layerFile(file)))
+      const kept = yield* Effect.gen(function* () {
+        const queue = yield* Queue
+        return yield* queue.enqueue({ singer: "Ana", songId: africa })
+      }).pipe(Effect.provide(open()))
+
+      const db = new DatabaseSync(file)
+      db.prepare("INSERT INTO queue_entries (id, position, singer, song, queued_at) VALUES (?, ?, ?, ?, ?)").run(
+        "broken",
+        99,
+        "Ben",
+        "{not json",
+        0
+      )
+      db.close()
+
+      yield* Effect.gen(function* () {
+        const queue = yield* Queue
+        assert.deepStrictEqual((yield* queue.list).map(plain), [plain(kept)])
+      }).pipe(Effect.provide(open()))
+    })
+  )
+})
