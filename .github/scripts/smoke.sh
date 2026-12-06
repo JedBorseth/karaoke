@@ -58,7 +58,7 @@ echo "ok  GET /queue/events -> initial queue event"
 
 # Once the web app is built (`pnpm build`), the server serves it too.
 if [[ -f apps/web/dist/index.html ]]; then
-  for page in / /tv; do
+  for page in / /tv /tv/mics; do
     body="$(curl -fs -H 'accept: text/html' "$base$page")" || fail "GET $page failed"
     grep -q '<div id="app">' <<<"$body" || fail "GET $page did not return the web app"
     echo "ok  GET $page -> web app"

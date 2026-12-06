@@ -10,9 +10,10 @@ export const AppRoute = Route.union({
     // The URL phones should open, when the TV loaded the app from localhost.
     search: { join: Schema.optional(Schema.String) }
   }),
+  TvMics: Route.make("/tv/mics"),
   NotFound: Route.make("/*")
 })
 export type AppRoute = typeof AppRoute.Type
 
-export const TvRoute = AppRoute.subset(["Tv"])
+export const TvRoute = AppRoute.subset(["Tv", "TvMics"])
 export type TvRoute = typeof TvRoute.Type

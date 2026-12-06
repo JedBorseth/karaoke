@@ -28,7 +28,7 @@ pnpm lint:fix     # apply formatting and safe lint fixes
 `pnpm dev` starts the API server and the Vite dev server together. Open the
 Vite URL it prints (http://localhost:5173 unless that port is taken):
 
-- TV: http://localhost:5173/tv
+- TV: http://localhost:5173/tv (and mic setup at http://localhost:5173/tv/mics)
 - Phone: http://localhost:5173/, or scan the QR code on the TV page
 
 Vite listens on the LAN, so phones on the same network can open it. It
@@ -47,6 +47,35 @@ address: `/tv?join=http://192.168.1.20:3000` (the page warns until you do).
 
 For a dedicated Linux box plugged into the TV with USB microphones, see
 [scripts/tv/README.md](scripts/tv/README.md) for the kiosk installer.
+
+### Mic monitoring and latency test
+
+Open `/tv/mics` directly (http://localhost:3000/tv/mics with `pnpm start`, or
+http://localhost:5173/tv/mics with `pnpm dev`) or click **Mic settings** on the
+TV page.
+
+- **Secure origins only:** browsers only expose `getUserMedia` (microphones) on
+  `http://localhost`, `http://127.0.0.1`, `https://`, or a LAN origin passed to
+  Chromium with `--unsafely-treat-insecure-origin-as-secure=<origin>` (which
+  [scripts/tv/install.sh](scripts/tv/install.sh) sets automatically for plain
+  HTTP LAN servers).
+- **Avoid feedback:** live monitoring always starts **OFF**. Put on headphones
+  (or keep cardioid mics behind the speakers) before turning **Live
+  monitoring** on. Click **Detect microphones** first to grant permission and
+  watch the live level meters while speakers stay muted.
+- **Two mics:** switch to **2-ch interface** for a single 2-channel USB audio
+  interface (`channelCount: 2` split with `ChannelSplitterNode` — shared clock,
+  zero inter-mic drift). **Separate mics** supports two independent USB
+  microphones; PipeWire's adaptive resampler absorbs minor crystal skew, though
+  two separate USB clocks can still drift over long sessions.
+- **Loopback latency test:** click **Run latency test** with Mic 1 near the
+  speakers (or a line-out → line-in cable with gain low). The page emits five
+  short MLS pulses and cross-correlates the recording to report true round-trip
+  latency alongside `AudioContext.baseLatency` and `outputLatency`. Target
+  **≤ 20 ms**; if it stays above 20 ms, avoid TV HDMI speakers (use analog
+  line-out or a USB DAC), check PipeWire tuning in
+  [scripts/tv/README.md](scripts/tv/README.md), or use the PipeWire
+  `filter-chain` fallback described in issue #9.
 
 - API docs (Scalar): http://localhost:3000/docs
 - OpenAPI spec: http://localhost:3000/openapi.json
@@ -69,9 +98,11 @@ apps/server/      @karaoke/server: Effect services (Catalog, Queue), HTTP handle
                   queue prefetching, GET /audio/:videoId and GET /audio/:videoId/loudness
   src/lyrics/     Synced lyrics: LRC parser, LRCLIB lookup and SQLite cache
 apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
-                  src/phone/ phone remote, src/tv/ TV view (its own lazy chunk),
-                  src/tv/visuals/ the TV's cover-colored WebGL 2 backdrop
-                  (press V on the TV to turn it off),
+                  src/phone/ phone remote, src/tv/ TV view and /tv/mics setup
+                  (each its own lazy chunk), src/tv/visuals/ the TV's cover-colored
+                  WebGL 2 backdrop (press V on the TV to turn it off),
+                  src/audio/ MicInput Web Audio DSP chain, AudioWorklets, and
+                  loopback latency estimator,
                   src/queries/ data (LiveQueue follows the SSE stream),
                   src/services/KaraokeApi.ts typed client over the Api contract.
                   Tests (*.test.ts) run headless in Node with Effect UI's

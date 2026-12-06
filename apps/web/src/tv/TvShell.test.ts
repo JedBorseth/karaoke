@@ -34,6 +34,8 @@ describe("TvShell", () => {
         // A LAN address works for phones, so there's no warning.
         .expect(HtmlLocator.role("alert"))
         .toBeAbsent()
+        .expect(HtmlLocator.role("link", { name: "Mic settings" }))
+        .toHaveAttribute("href", "/tv/mics")
     })
   )
 

@@ -6,6 +6,7 @@ import { AsyncResult } from "effect/reactivity"
 import { isLoopback } from "../domain/JoinUrl.ts"
 import { songByline } from "../domain/Song.ts"
 import { LiveQueue } from "../queries/LiveQueue.ts"
+import { AppRoute } from "../routes.ts"
 import { KaraokeApi } from "../services/KaraokeApi.ts"
 import { AnimateWipe } from "./AnimateWipe.ts"
 import { QrCode } from "./QrCode.ts"
@@ -103,7 +104,13 @@ const Join = (h: H, joinUrl: string) =>
         h.p
           .attr("role", "alert")
           .class("rounded-xl bg-red-500/20 p-3 text-lg text-red-200")
-          .children("Phones can't open localhost. Load this page as /tv?join=http://<this machine's LAN IP>:<port>")
+          .children("Phones can't open localhost. Load this page as /tv?join=http://<this machine's LAN IP>:<port>"),
+      h.a
+        .attr("href", AppRoute.TvMics.href())
+        .class(
+          "mt-auto cursor-auto text-sm font-medium text-white/40 underline-offset-4 transition hover:text-white/80 hover:underline"
+        )
+        .children("Mic settings")
     )
 
 /** The current song's cover colors behind everything (visuals/). */
