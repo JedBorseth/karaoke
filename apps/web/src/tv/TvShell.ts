@@ -9,6 +9,7 @@ import { LiveQueue } from "../queries/LiveQueue.ts"
 import { KaraokeApi } from "../services/KaraokeApi.ts"
 import { AnimateWipe } from "./AnimateWipe.ts"
 import { QrCode } from "./QrCode.ts"
+import { TvVisuals } from "./visuals/TvVisuals.ts"
 
 /** How many singers after the current one fit on screen. */
 const upNextShown = 5
@@ -78,7 +79,7 @@ const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>) =>
 const Lyrics = (h: H) =>
   h.section
     .attr("aria-label", "Lyrics")
-    .class("rounded-3xl bg-panel px-12 py-10")
+    .class("rounded-3xl bg-panel/80 px-12 py-10")
     .children(
       h.p
         .class("flex flex-wrap gap-x-6 text-6xl leading-tight font-black")
@@ -91,7 +92,7 @@ const Lyrics = (h: H) =>
 const Join = (h: H, joinUrl: string) =>
   h.aside
     .attr("aria-label", "Join")
-    .class("flex w-[26rem] shrink-0 flex-col items-center gap-6 rounded-3xl bg-panel p-8 text-center")
+    .class("flex w-[26rem] shrink-0 flex-col items-center gap-6 rounded-3xl bg-panel/80 p-8 text-center")
     .children(
       h.p.class("text-4xl font-black").children("Scan to sing"),
       h.div
@@ -104,6 +105,12 @@ const Join = (h: H, joinUrl: string) =>
           .class("rounded-xl bg-red-500/20 p-3 text-lg text-red-200")
           .children("Phones can't open localhost. Load this page as /tv?join=http://<this machine's LAN IP>:<port>")
     )
+
+/** The current song's cover colors behind everything (visuals/). */
+const Visuals = (h: H, current: QueueEntry | undefined) =>
+  TvVisuals(h, {
+    props: { cover: current?.song.artworkUrl ?? null, seed: current === undefined ? "stage" : current.id }
+  })
 
 export const TvShellNoDeps = Html.component({
   name: "TvShell",
@@ -121,6 +128,7 @@ export const TvShellNoDeps = Html.component({
   head: () => [Head.title("Stage")],
   view: (h) =>
     h.main.class("flex h-dvh cursor-none gap-12 overflow-hidden p-12").children(
+      Visuals(h, AsyncResult.isSuccess(h.queries.queue) ? h.queries.queue.value[0] : undefined),
       h.div.class("flex min-w-0 flex-1 flex-col gap-10").children(
         AsyncResult.match(h.queries.queue, {
           onInitial: () => h.p.class("text-5xl text-white/60").children("Connecting to the karaoke server…"),

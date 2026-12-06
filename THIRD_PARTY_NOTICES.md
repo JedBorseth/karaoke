@@ -20,6 +20,9 @@ from them say so in a header comment.
   vocals specialist ONNX export and verification).
 - `packages/api/src/Lyrics.ts`, `apps/server/src/lyrics/` (LRC + enhanced word
   timing parser, LRCLIB lookup and SQLite lyrics cache) and their tests.
+- `apps/web/src/tv/visuals/` (the TV's WebGL 2 scenes and shaders, the
+  fractal noise texture, and the cover palette: strong and second colors,
+  and the OKLab k-means backdrop color) and their tests.
 
 ```
 MIT License
