@@ -21,12 +21,13 @@ import {
   Scope
 } from "effect"
 import { tidyLines } from "./lrc.ts"
-import { Lrclib, type LrclibError } from "./lrclib.ts"
+import { Lrclib, type LrclibError, MATCHER_VERSION } from "./lrclib.ts"
 
 /*
  * Timed lyrics, from LRCLIB, kept in a SQLite file so each song is looked
  * up once. A song LRCLIB had nothing for is asked again after a week, since
- * its database keeps growing. A failed lookup is not kept.
+ * its database keeps growing, or as soon as the matcher changes
+ * (`MATCHER_VERSION`), since it may find it now. A failed lookup is not kept.
  */
 
 /** Shown as where the lyrics came from. */
@@ -47,7 +48,9 @@ const MIGRATIONS: ReadonlyArray<string> = [
     lines TEXT,
     fetched_at INTEGER NOT NULL
   ) STRICT;
-  `
+  `,
+  // The matcher a row was looked up with; rows from before it was kept count as 0.
+  "ALTER TABLE timed_lyrics ADD COLUMN matcher INTEGER NOT NULL DEFAULT 0;"
 ]
 
 type Lines = ReadonlyArray<LyricLine>
@@ -59,7 +62,8 @@ const decodeLines = Schema.decodeUnknownOption(LinesJson)
 
 const CacheRow = Schema.Struct({
   lines: Schema.NullOr(Schema.String),
-  fetched_at: Schema.Number
+  fetched_at: Schema.Number,
+  matcher: Schema.Number
 })
 const decodeCacheRow = Schema.decodeUnknownOption(CacheRow)
 
@@ -94,24 +98,28 @@ export const makeLyricsCache = (db: DatabaseSync): LyricsCache => {
     }
   }
 
-  const select = db.prepare("SELECT lines, fetched_at FROM timed_lyrics WHERE query_key = ?")
+  const select = db.prepare("SELECT lines, fetched_at, matcher FROM timed_lyrics WHERE query_key = ?")
   const upsert = db.prepare(
-    `INSERT INTO timed_lyrics (query_key, lines, fetched_at) VALUES (?, ?, ?)
+    `INSERT INTO timed_lyrics (query_key, lines, fetched_at, matcher) VALUES (?, ?, ?, ?)
      ON CONFLICT (query_key) DO UPDATE SET
-       lines = excluded.lines, fetched_at = excluded.fetched_at`
+       lines = excluded.lines, fetched_at = excluded.fetched_at, matcher = excluded.matcher`
   )
+
+  /** A miss holds until a week has passed or the matcher has changed. */
+  const isFreshMiss = (row: typeof CacheRow.Type, now: number) =>
+    row.matcher >= MATCHER_VERSION && now - row.fetched_at < MISS_RETRY_MS
 
   return {
     get: (key, now) =>
       Option.flatMap(decodeCacheRow(select.get(key)), (row) =>
         row.lines === null
-          ? now - row.fetched_at < MISS_RETRY_MS
+          ? isFreshMiss(row, now)
             ? Option.some(Option.none())
             : Option.none()
           : Option.map(decodeLines(row.lines), tidyLines)
       ),
     put: (key, maybeLines, now) => {
-      upsert.run(key, Option.getOrNull(Option.map(maybeLines, encodeLines)), now)
+      upsert.run(key, Option.getOrNull(Option.map(maybeLines, encodeLines)), now, MATCHER_VERSION)
     }
   }
 }

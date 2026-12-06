@@ -15,7 +15,17 @@ import { TestClock } from "effect/testing"
 import { Catalog, SEED_SONGS } from "../src/catalog/index.ts"
 import { LyricsHandlers } from "../src/http.ts"
 import { isUnsung, parseLrc } from "../src/lyrics/lrc.ts"
-import { bestMatch, Lrclib, LrclibError, plainTitle, queryOf, USER_AGENT } from "../src/lyrics/lrclib.ts"
+import {
+  artistNames,
+  asksFor,
+  bestMatch,
+  Lrclib,
+  LrclibError,
+  MATCHER_VERSION,
+  plainTitle,
+  queryOf,
+  USER_AGENT
+} from "../src/lyrics/lrclib.ts"
 import {
   keyOf,
   LOOKUP_TIMEOUT,
@@ -195,6 +205,99 @@ describe("matching", () => {
     assert.strictEqual(plainTitle("(Sittin’ On) The Dock of the Bay"), "(Sittin’ On) The Dock of the Bay")
   })
 
+  it("plain titles drop remaster, video, soundtrack, live and feature labels", () => {
+    const cases: ReadonlyArray<readonly [string, string, string]> = [
+      ["Bohemian Rhapsody (Digital Remaster)", "Queen", "Bohemian Rhapsody"],
+      ["Bohemian Rhapsody - Remastered 2011", "Queen", "Bohemian Rhapsody"],
+      ["Hey Jude - Remastered 2015", "The Beatles", "Hey Jude"],
+      ["Rick Astley - Never Gonna Give You Up (Official Music Video)", "Rick Astley", "Never Gonna Give You Up"],
+      ["Take On Me (Official Video) [Remastered in 4K]", "a-ha", "Take On Me"],
+      ['Let It Go (From "Frozen"/Soundtrack Version)', "Idina Menzel", "Let It Go"],
+      ["Dancing Queen [Official Lyric Video]", "ABBA", "Dancing Queen"],
+      ["Mr. Brightside | Official Video", "The Killers", "Mr. Brightside"],
+      ["Somebody To Love (Live)", "Queen", "Somebody To Love"],
+      ["Don't Stop Me Now - Live at Wembley '86", "Queen", "Don't Stop Me Now"],
+      ["Uptown Funk feat. Bruno Mars", "Mark Ronson", "Uptown Funk"],
+      ["Love Story (Taylor's Version)", "Taylor Swift", "Love Story"],
+      ["(I Can't Get No) Satisfaction", "The Rolling Stones", "(I Can't Get No) Satisfaction"],
+      ["(Everything I Do) I Do It For You", "Bryan Adams", "(Everything I Do) I Do It For You"],
+      ["Live and Let Die", "Wings", "Live and Let Die"],
+      ["Mix-Up", "Someone", "Mix-Up"]
+    ]
+    for (const [title, artist, plain] of cases) {
+      assert.strictEqual(plainTitle(title, artist), plain, title)
+    }
+  })
+
+  it("asks under the whole credit, then its first artist, without channel suffixes", () => {
+    assert.deepStrictEqual(artistNames("Queen"), ["Queen"])
+    assert.deepStrictEqual(artistNames("Queen - Topic"), ["Queen"])
+    assert.deepStrictEqual(artistNames("AdeleVEVO"), ["Adele"])
+    assert.deepStrictEqual(artistNames("Simon & Garfunkel"), ["Simon & Garfunkel", "Simon"])
+    assert.deepStrictEqual(artistNames("Mark Ronson feat. Bruno Mars"), ["Mark Ronson feat. Bruno Mars", "Mark Ronson"])
+    assert.deepStrictEqual(artistNames("Lady Gaga, Bradley Cooper"), ["Lady Gaga, Bradley Cooper", "Lady Gaga"])
+  })
+
+  it("a record of the right length is still another song when its title or artist differs", () => {
+    const named = (trackName: string, artistName: string, syncedLyrics: string) => ({
+      trackName,
+      artistName,
+      duration: 200,
+      instrumental: false,
+      syncedLyrics
+    })
+    assert.deepStrictEqual(
+      bestMatch(
+        [
+          named("Other Song", "Artist", "[00:01.00] Wrong song"),
+          named("Song", "Someone Else", "[00:01.00] Wrong artist")
+        ],
+        query
+      ),
+      Option.none()
+    )
+    assert.deepStrictEqual(
+      bestMatch([named("Song", "Artist & Friend", "[00:01.00] Joint credit")], {
+        title: "Song (feat. Friend) [Official Video]",
+        artist: "Artist",
+        durationSeconds: 200
+      }),
+      Option.some([line(1, "Joint credit")])
+    )
+  })
+
+  it("prefers the record under the plain title over a labelled one of a closer length", () => {
+    assert.deepStrictEqual(
+      bestMatch(
+        [
+          { ...record(200, "[00:01.00] Live take"), trackName: "Song (Live)" },
+          { ...record(201, "[00:01.00] Album take"), trackName: "Song" }
+        ],
+        query
+      ),
+      Option.some([line(1, "Album take")])
+    )
+  })
+
+  it("asks for the catalog's title, then the plain title, then searches, each once", () => {
+    assert.deepStrictEqual(
+      asksFor({ title: "Bohemian Rhapsody (Digital Remaster)", artist: "Queen", durationSeconds: 360 }),
+      [
+        {
+          path: "/api/get",
+          params: { track_name: "Bohemian Rhapsody (Digital Remaster)", artist_name: "Queen", duration: "360" }
+        },
+        { path: "/api/get", params: { track_name: "Bohemian Rhapsody", artist_name: "Queen", duration: "360" } },
+        { path: "/api/search", params: { track_name: "Bohemian Rhapsody", artist_name: "Queen" } },
+        { path: "/api/search", params: { q: "Queen Bohemian Rhapsody" } }
+      ]
+    )
+    assert.deepStrictEqual(
+      asksFor({ title: "Africa", artist: "Toto", durationSeconds: 296 }).map((ask) => ask.path),
+      ["/api/get", "/api/search", "/api/search"]
+    )
+  })
+
   it("a song without a length or artist is not looked up", () => {
     assert.deepStrictEqual(
       queryOf(new Song({ videoId: SongId.make("abcdef12345"), title: "Song", artists: [{ name: "Artist" }] })),
@@ -229,6 +332,14 @@ describe("Lrclib", () => {
 
   const jsonResponse = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
+
+  const bohemian = (trackName: string, duration: number, syncedLyrics: string) => ({
+    trackName,
+    artistName: "Queen",
+    duration,
+    instrumental: false,
+    syncedLyrics
+  })
 
   it.effect("sends the generic User-Agent and uses /api/get when duration matches", () =>
     Effect.gen(function* () {
@@ -295,8 +406,64 @@ describe("Lrclib", () => {
       assert.deepStrictEqual(result, Option.some([line(1, "Is this the real life?")]))
       assert.deepStrictEqual(paths, [
         { pathname: "/api/get", trackName: "Bohemian Rhapsody (Remastered 2011)" },
+        { pathname: "/api/get", trackName: "Bohemian Rhapsody" },
         { pathname: "/api/search", trackName: "Bohemian Rhapsody" }
       ])
+    })
+  )
+
+  it.effect("finds a remaster-labelled music video by its plain title, at the video's own length", () =>
+    Effect.gen(function* () {
+      const asked: Array<string> = []
+      const clientLayer = makeTestClient((_request, url) => {
+        asked.push(`${url.pathname}?${url.searchParams}`)
+        if (url.pathname === "/api/get") {
+          return new Response(null, { status: 404 })
+        }
+        // Trimmed from LRCLIB's answer for "Bohemian Rhapsody" by Queen.
+        return jsonResponse([
+          bohemian("Bohemian Rhapsody", 355, "[00:00.13] Is this the real life? (album)"),
+          bohemian("Bohemian Rhapsody (Live Aid)", 360, "[00:01.00] Live"),
+          bohemian("Bohemian Rhapsody", 360, "[00:00.72] Is this the real life? (360)"),
+          bohemian("Bohemian Rhapsody (Digital Remaster)", 354, "[00:00.50] Is this the real life? (354)")
+        ])
+      })
+
+      const result = yield* Effect.gen(function* () {
+        const lrclib = yield* Lrclib
+        return yield* lrclib.fetchTimedLines({
+          title: "Bohemian Rhapsody (Digital Remaster)",
+          artist: "Queen",
+          durationSeconds: 360
+        })
+      }).pipe(Effect.provide(Lrclib.layer.pipe(Layer.provide(clientLayer))))
+
+      assert.deepStrictEqual(result, Option.some([line(0.72, "Is this the real life? (360)")]))
+      assert.deepStrictEqual(asked, [
+        "/api/get?track_name=Bohemian+Rhapsody+%28Digital+Remaster%29&artist_name=Queen&duration=360",
+        "/api/get?track_name=Bohemian+Rhapsody&artist_name=Queen&duration=360",
+        "/api/search?track_name=Bohemian+Rhapsody&artist_name=Queen"
+      ])
+    })
+  )
+
+  it.effect("never takes a timed copy of another length, however well it matches", () =>
+    Effect.gen(function* () {
+      const asked: Array<string> = []
+      const clientLayer = makeTestClient((_request, url) => {
+        asked.push(url.pathname)
+        return url.pathname === "/api/get"
+          ? new Response(null, { status: 404 })
+          : jsonResponse([bohemian("Bohemian Rhapsody", 355, "[00:00.13] Album length")])
+      })
+
+      const result = yield* Effect.gen(function* () {
+        const lrclib = yield* Lrclib
+        return yield* lrclib.fetchTimedLines({ title: "Bohemian Rhapsody", artist: "Queen", durationSeconds: 366 })
+      }).pipe(Effect.provide(Lrclib.layer.pipe(Layer.provide(clientLayer))))
+
+      assert.deepStrictEqual(result, Option.none())
+      assert.deepStrictEqual(asked, ["/api/get", "/api/search", "/api/search"])
     })
   )
 
@@ -397,6 +564,39 @@ describe("TimedLyrics service", () => {
       assert.strictEqual(calls.length, 2)
     })
   )
+
+  it("asks again for a miss kept by an older matcher, but keeps its finds", () => {
+    const db = new DatabaseSync(":memory:")
+    try {
+      const cache = makeLyricsCache(db)
+      const missed = keyOf(query)
+      const found = keyOf({ ...query, title: "Found" })
+      cache.put(missed, Option.none(), 0)
+      cache.put(found, Option.some(timed), 0)
+      assert.deepStrictEqual(cache.get(missed, 1), Option.some(Option.none()))
+
+      db.prepare("UPDATE timed_lyrics SET matcher = ?").run(MATCHER_VERSION - 1)
+      assert.deepStrictEqual(cache.get(missed, 1), Option.none())
+      assert.deepStrictEqual(cache.get(found, 1), Option.some(Option.some(timed)))
+    } finally {
+      db.close()
+    }
+  })
+
+  it("upgrades a cache from before misses named their matcher", () => {
+    const db = new DatabaseSync(":memory:")
+    try {
+      db.exec("CREATE TABLE timed_lyrics (query_key TEXT PRIMARY KEY, lines TEXT, fetched_at INTEGER NOT NULL) STRICT")
+      db.exec("PRAGMA user_version = 1")
+      db.prepare("INSERT INTO timed_lyrics VALUES (?, NULL, 0)").run(keyOf(query))
+      const cache = makeLyricsCache(db)
+      assert.deepStrictEqual(cache.get(keyOf(query), 1), Option.none())
+      cache.put(keyOf(query), Option.none(), 1)
+      assert.deepStrictEqual(cache.get(keyOf(query), 2), Option.some(Option.none()))
+    } finally {
+      db.close()
+    }
+  })
 
   it.effect("does not cache upstream failures", () =>
     Effect.gen(function* () {
@@ -512,7 +712,7 @@ describe("TimedLyrics service", () => {
 
 const testCatalog = new Map<string, ReadonlyArray<LyricLine>>([
   [
-    "Africa::Toto::295",
+    "Africa::Toto::296",
     [
       {
         startSeconds: 5,
@@ -558,7 +758,7 @@ layer(LyricsApiTestLayer)("Lyrics HTTP API", (it) => {
     Effect.gen(function* () {
       const callsBefore = apiLrclibCalls
       const client = yield* makeClient
-      const query = { title: "Africa", artist: "Toto", durationSeconds: 295 }
+      const query = { title: "Africa", artist: "Toto", durationSeconds: 296 }
       const first = yield* client.lyrics.lookup({ query })
       const second = yield* client.lyrics.lookup({ query })
       assert.deepStrictEqual(second, first)
@@ -587,7 +787,7 @@ layer(LyricsApiTestLayer)("Lyrics HTTP API", (it) => {
   it.effect("resolves synced lyrics by catalog videoId", () =>
     Effect.gen(function* () {
       const client = yield* makeClient
-      const result = yield* client.lyrics.getByVideoId({ params: { videoId: SongId.make("FTQbiNvZqaY") } })
+      const result = yield* client.lyrics.getByVideoId({ params: { videoId: SongId.make("QAo_Ycocl1E") } })
       assert.strictEqual(result.source, LYRICS_SOURCE)
       assert.strictEqual(result.text, "I hear the drums echoing tonight")
     })
@@ -605,6 +805,68 @@ layer(LyricsApiTestLayer)("Lyrics HTTP API", (it) => {
         .getByVideoId({ params: { videoId: SongId.make("nodur123456") } })
         .pipe(Effect.flip)
       assert.strictEqual(noDuration._tag, "LyricsNotFound")
+    })
+  )
+})
+
+// The real LRCLIB client against canned answers: what `GET /lyrics/:videoId`
+// does for the music video that once played without lyrics.
+const omvBohemian = new Song({
+  videoId: SongId.make("fJ9rUzIMcZQ"),
+  title: "Bohemian Rhapsody (Digital Remaster)",
+  artists: [{ name: "Queen", id: "UCEPMVbUzImPl4p8k4LkGevA" }],
+  durationSeconds: 360
+})
+
+const CannedLrclib = Lrclib.layer.pipe(
+  Layer.provide(
+    Layer.succeed(
+      HttpClient.HttpClient,
+      HttpClient.make((request, url) =>
+        Effect.succeed(
+          HttpClientResponse.fromWeb(
+            request,
+            url.pathname === "/api/search" && url.searchParams.get("track_name") === "Bohemian Rhapsody"
+              ? new Response(
+                  JSON.stringify([
+                    {
+                      trackName: "Bohemian Rhapsody",
+                      artistName: "Queen",
+                      duration: 355,
+                      syncedLyrics: "[00:00.13] 355"
+                    },
+                    {
+                      trackName: "Bohemian Rhapsody",
+                      artistName: "Queen",
+                      duration: 360,
+                      syncedLyrics: "[00:00.72] 360"
+                    }
+                  ]),
+                  { status: 200, headers: { "content-type": "application/json" } }
+                )
+              : new Response(null, { status: 404 })
+          )
+        )
+      )
+    )
+  )
+)
+
+const CannedLyricsLayer = Layer.mergeAll(
+  LyricsHandlers.pipe(
+    Layer.provide(TimedLyricsMemory),
+    Layer.provide(CannedLrclib),
+    Layer.provide(Catalog.makeMemoryLayer([omvBohemian]))
+  ),
+  HttpServer.layerServices
+)
+
+layer(CannedLyricsLayer)("Lyrics HTTP API over LRCLIB", (it) => {
+  it.effect("finds timed lyrics as long as a remaster-labelled music video", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const result = yield* client.lyrics.getByVideoId({ params: { videoId: omvBohemian.videoId } })
+      assert.deepStrictEqual(result.lines, [line(0.72, "360")])
     })
   )
 })
