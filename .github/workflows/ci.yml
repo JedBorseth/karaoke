@@ -39,6 +39,11 @@ jobs:
       # `biome ci` fails on lint errors and unformatted files without writing.
       - name: Lint and format
         run: pnpm exec biome ci .
+      - name: Shellcheck
+        run: |
+          shopt -s globstar nullglob
+          files=(scripts/**/*.sh .github/scripts/*.sh)
+          shellcheck -x "${files[@]}"
       - name: Typecheck
         run: pnpm typecheck
       - name: Tests

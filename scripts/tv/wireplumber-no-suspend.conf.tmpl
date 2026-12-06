@@ -1,0 +1,15 @@
+# Keep ALSA audio hardware awake, installed by scripts/tv/install.sh.
+# WirePlumber (0.5+) normally suspends an ALSA node after a few seconds of
+# silence, which adds a wake-up delay and audible pop when a song starts.
+monitor.alsa.rules = [
+  {
+    matches = [
+      { node.name = "~alsa_.*" }
+    ]
+    actions = {
+      update-props = {
+        session.suspend-timeout-seconds = 0
+      }
+    }
+  }
+]

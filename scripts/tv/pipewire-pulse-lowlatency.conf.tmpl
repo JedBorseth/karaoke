@@ -1,0 +1,8 @@
+# Low-latency pipewire-pulse settings for Chromium, installed by scripts/tv/install.sh.
+# Chromium talks to PipeWire via pipewire-pulse; this keeps its requested
+# buffer aligned with the 128/48000 quantum.
+pulse.properties = {
+    pulse.min.req     = 128/48000
+    pulse.min.quantum = 128/48000
+    pulse.default.req = 128/48000
+}

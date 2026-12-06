@@ -1,0 +1,23 @@
+[Unit]
+Description=Karaoke TV kiosk (Chromium showing the TV page)
+# Chromium opens its audio streams right away, so wait for PipeWire.
+After=pipewire.service pipewire-pulse.service wireplumber.service
+
+[Service]
+# Bring the TV back after a crash or a hung GPU process.
+Restart=always
+RestartSec=3
+# Chromium can hang on quit; do not let a stop take the default 90 seconds.
+TimeoutStopSec=5
+# Buffer that pipewire-pulse grants Chromium, in frames/rate (2.7 ms).
+Environment=PIPEWIRE_LATENCY=128/48000
+Environment=PULSE_LATENCY_MSEC=5
+# Optional extra Chromium flags, one line such as
+#   CHROMIUM_EXTRA_FLAGS=--disable-gpu
+EnvironmentFile=-%h/.config/karaoke-tv/karaoke-tv.env
+@EXTRA_UNIT_CONFIG@
+# The idle lock keeps systemd from blanking or suspending the box.
+ExecStart=@EXEC_START@
+
+[Install]
+WantedBy=default.target
