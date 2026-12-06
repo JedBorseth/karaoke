@@ -28,9 +28,9 @@ const TestSongs: ReadonlyArray<Song> = [
   })
 ]
 
-const TestLayer = Layer.mergeAll(
-  ApiHandlers.pipe(Layer.provide(Catalog.makeMemoryLayer(TestSongs))),
-  HttpServer.layerServices
+const TestLayer = ApiHandlers.pipe(
+  Layer.provide(Catalog.makeMemoryLayer(TestSongs)),
+  Layer.provideMerge(HttpServer.layerServices)
 )
 
 layer(TestLayer)("Karaoke API", (it) => {
@@ -209,7 +209,10 @@ const FailingCatalogLayer = Layer.succeed(
   })
 )
 
-const FailingTestLayer = Layer.mergeAll(ApiHandlers.pipe(Layer.provide(FailingCatalogLayer)), HttpServer.layerServices)
+const FailingTestLayer = ApiHandlers.pipe(
+  Layer.provide(FailingCatalogLayer),
+  Layer.provideMerge(HttpServer.layerServices)
+)
 
 layer(FailingTestLayer)("Karaoke API upstream errors", (it) => {
   it.effect("propagates CatalogUnavailable from search, suggestions, getById, and enqueue", () =>

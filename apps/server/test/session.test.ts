@@ -11,7 +11,7 @@ import { COUNT_IN_MS, RESULTS_MS } from "../src/session/model.ts"
 const makeClient = HttpApiTest.groups(Api, ["queue", "session"])
 
 // A fresh queue and session per test; the TestClock starts at 0.
-const TestLayer = Layer.mergeAll(ApiHandlers.pipe(Layer.provide(Catalog.layerMemory)), HttpServer.layerServices)
+const TestLayer = ApiHandlers.pipe(Layer.provide(Catalog.layerMemory), Layer.provideMerge(HttpServer.layerServices))
 
 type Client = Effect.Success<typeof makeClient>
 

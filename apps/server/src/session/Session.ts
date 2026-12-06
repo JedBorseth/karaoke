@@ -1,5 +1,7 @@
 import { NothingOnStage, NotSinging, type PlayerReport, type QueueEntry, QueueState, SessionState } from "@karaoke/api"
 import { Clock, Context, Effect, Layer, Option, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
+import { KaraokePrep } from "../karaoke/service.ts"
+import { readyToSing, samePreps } from "../karaoke/status.ts"
 import { Queue } from "../Queue.ts"
 import { deadlineOf, type Event, initialModel, type Model, type Rejection, update } from "./model.ts"
 
@@ -13,6 +15,9 @@ import { deadlineOf, type Event, initialModel, type Model, type Rejection, updat
 
 /** The queue and the session, without the send time (`QueueState.serverTime`). */
 interface Snapshot {
+  /** The queue as `Queue` has it. */
+  readonly queued: ReadonlyArray<QueueEntry>
+  /** The same entries, each with its song's prep status (vocal separation). */
   readonly entries: ReadonlyArray<QueueEntry>
   readonly session: SessionState
 }
@@ -31,21 +36,23 @@ export class Session extends Context.Service<
     report(report: PlayerReport): Effect.Effect<SessionState>
   }
 >()("karaoke/Session") {
-  /** One session for the room's queue. Needs `Queue`. */
+  /** One session for the room's queue. Needs `Queue` and `KaraokePrep`. */
   static readonly layer = Layer.effect(
     Session,
     Effect.gen(function* () {
       const queue = yield* Queue
+      const prep = yield* KaraokePrep
       const scope = yield* Scope.Scope
       const lock = yield* Semaphore.make(1)
 
       let model: Model = initialModel
       const toSessionState = () => new SessionState({ revision: model.revision, stage: model.stage })
-      const live = yield* SubscriptionRef.make<Snapshot>({ entries: yield* queue.list, session: toSessionState() })
-
-      // TODO(prep): once entries carry their prep status (#6), only a song
-      // that is ready gets its count-in: `(entry) => entry.prep._tag === "Ready"`.
-      const isReady = (_entry: QueueEntry) => true
+      const initial = yield* queue.list
+      const live = yield* SubscriptionRef.make<Snapshot>({
+        queued: initial,
+        entries: yield* prep.annotate(initial),
+        session: toSessionState()
+      })
 
       // Each deadline gets its own timer. A stale one finds nothing due and
       // changes nothing, so timers are never cancelled.
@@ -61,8 +68,10 @@ export class Session extends Context.Service<
           Effect.uninterruptible(
             Effect.gen(function* () {
               const now = yield* Clock.currentTimeMillis
-              const entries = yield* queue.list
-              const outcome = update(model, event, { now, queue: entries, isReady })
+              const queued = yield* queue.list
+              const entries = yield* prep.annotate(queued)
+              // A song's turn waits until its backing track is ready (or never will be).
+              const outcome = update(model, event, { now, queue: entries, isReady: readyToSing })
               if (outcome._tag === "Rejected") return yield* Effect.fail(outcome.reason)
               const before = model
               model = outcome.model
@@ -71,10 +80,11 @@ export class Session extends Context.Service<
                 // Already gone (a host removed it meanwhile) is as good as removed.
                 yield* (sung ? queue.sing(id) : queue.remove(id)).pipe(Effect.ignore)
               }
-              const latest = Option.isSome(outcome.finished) ? yield* queue.list : entries
+              const latestQueued = Option.isSome(outcome.finished) ? yield* queue.list : queued
+              const latest = latestQueued === queued ? entries : yield* prep.annotate(latestQueued)
               const published = yield* SubscriptionRef.get(live)
-              if (outcome.broadcast || latest !== published.entries) {
-                yield* SubscriptionRef.set(live, { entries: latest, session: toSessionState() })
+              if (outcome.broadcast || latestQueued !== published.queued || !samePreps(latest, published.entries)) {
+                yield* SubscriptionRef.set(live, { queued: latestQueued, entries: latest, session: toSessionState() })
               }
               const deadline = deadlineOf(model)
               if (Option.isSome(deadline) && !Option.contains(deadlineOf(before), deadline.value)) {
@@ -88,8 +98,10 @@ export class Session extends Context.Service<
       const control = <E>(event: Event, toError: (reason: Rejection) => E) =>
         apply(event).pipe(Effect.mapError(toError))
 
-      // Subscribe before reading the queue, so no change slips between the two.
-      yield* queue.changes.pipe(
+      // Subscribe before reading the queue, so no change slips between the
+      // two. A song's prep status changing is news too: "Preparing… 40%",
+      // and its turn once it is ready.
+      yield* Stream.merge(queue.changes, prep.statuses).pipe(
         Stream.runForEach(() => apply({ _tag: "QueueChanged" }).pipe(Effect.ignore)),
         Effect.forkScoped({ startImmediately: true })
       )

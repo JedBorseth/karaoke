@@ -6,6 +6,7 @@ import { AsyncResult } from "effect/reactivity"
 import { isLoopback } from "../domain/JoinUrl.ts"
 import { type TimedLine, timedLines } from "../domain/LyricTiming.ts"
 import type { EngineStatus } from "../domain/Playback.ts"
+import { type PrepLabel, prepLabel } from "../domain/Prep.ts"
 import { upNext } from "../domain/Session.ts"
 import { songByline } from "../domain/Song.ts"
 import { LiveQueue } from "../queries/LiveQueue.ts"
@@ -92,20 +93,31 @@ const stageLabel = (stage: Stage) => {
   }
 }
 
+const prepTone: Record<PrepLabel["tone"], string> = {
+  working: "text-spot",
+  ready: "text-emerald-300",
+  off: "text-white/50"
+}
+
+/** How far the song's backing track is: "Preparing… 40%". */
+const Prep = (h: H, size: string, label: PrepLabel | undefined) =>
+  label !== undefined && h.span.class("shrink-0 font-semibold", size, prepTone[label.tone]).children(label.text)
+
 const NowSinging = (h: H, state: QueueState, now: number | null) => {
   const { stage } = state.session
   return h.section.attr("aria-label", "Now singing").children(
     h.p.class("text-2xl font-bold tracking-[0.3em] text-glow uppercase").children(stageLabel(stage)),
     stage._tag === "Idle"
-      ? h.div
-          .class("mt-4")
-          .children(
-            state.entries.length === 0
-              ? h.p.class("text-7xl font-black").children("The stage is open")
-              : h.p.class("text-7xl font-black").children("Getting the next song ready…"),
-            state.entries.length === 0 &&
-              h.p.class("mt-4 text-4xl text-white/70").children("Scan the code to pick a song")
-          )
+      ? h.div.class("mt-4").children(
+          state.entries.length === 0
+            ? h.p.class("text-7xl font-black").children("The stage is open")
+            : h.p.class("text-7xl font-black").children("Getting the next song ready…"),
+          state.entries.length === 0 &&
+            h.p.class("mt-4 text-4xl text-white/70").children("Scan the code to pick a song"),
+          // The next song waits for its backing track: say how far it is.
+          state.entries[0] !== undefined &&
+            h.p.class("mt-4").children(Prep(h, "text-4xl", prepLabel(state.entries[0].prep)))
+        )
       : h.div.children(
           SongCard(h, stage.entry),
           stage._tag === "CountIn" &&
@@ -139,7 +151,8 @@ const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>) =>
                     .attrs({ src: entry.song.artworkUrl, alt: "" })
                     .class("h-12 w-12 shrink-0 rounded-lg object-cover"),
                 h.span.class("shrink-0 font-bold").children(entry.singer),
-                h.span.class("truncate text-white/60").children(entry.song.title)
+                h.span.class("min-w-0 truncate text-white/60").children(entry.song.title),
+                Prep(h, "ml-auto text-2xl", prepLabel(entry.prep))
               )
           ),
           entries.length > upNextShown &&

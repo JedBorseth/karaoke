@@ -190,4 +190,39 @@ describe("moveTarget", () => {
     assert.isUndefined(moveTarget(waiting, c.id, 1))
     assert.isUndefined(moveTarget(waiting, entry("x", "X", africa).id, 1))
   })
+
+  it.effect("scene: shows how far each queued song's backing track is", () =>
+    Effect.gen(function* () {
+      const queue = HtmlLocator.role("list", { name: "Queue" })
+      const s = yield* HtmlScene.make(PhonePageNoDeps, { initialSinger: "Jed" })
+      s.loaded("songs", [africa])
+        .loaded(
+          "queue",
+          queueState([
+            entry("e1", "Josh", believin, { _tag: "Ready" }),
+            entry("e2", "Ana", prayer, { _tag: "Separating", progress: 0.4 }),
+            entry("e3", "Jed", africa, { _tag: "Downloading" })
+          ])
+        )
+        .expect(Locator.inside(queue, Locator.text("Ready")))
+        .toExist()
+        .expect(Locator.inside(queue, Locator.text("Preparing… 40%")))
+        .toExist()
+        .expect(Locator.inside(queue, Locator.text("Downloading…")))
+        .toExist()
+        // The live queue pushes progress as the vocals come out.
+        .loaded(
+          "queue",
+          queueState([
+            entry("e1", "Josh", believin, { _tag: "Ready" }),
+            entry("e2", "Ana", prayer, { _tag: "Separating", progress: 0.85 }),
+            entry("e3", "Jed", africa, { _tag: "Unavailable", message: "No vocal separation model" })
+          ])
+        )
+        .expect(Locator.inside(queue, Locator.text("Preparing… 85%")))
+        .toExist()
+        .expect(Locator.inside(queue, Locator.text("Original vocals")))
+        .toExist()
+    })
+  )
 })

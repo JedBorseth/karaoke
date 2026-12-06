@@ -50,6 +50,9 @@ expect GET /audio/bad 400
 expect GET /audio/dQw4w9WgXcQ 502
 expect GET /audio/bad/loudness 400
 expect GET /audio/dQw4w9WgXcQ/loudness 502
+# No separation model here: no karaoke tracks, and the queue still works.
+expect GET /karaoke/dQw4w9WgXcQ/instrumental.m4a 404
+expect GET /karaoke/bad/vocals.m4a 400
 
 expect GET /session 200
 expect POST /session/skip 409

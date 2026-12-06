@@ -67,6 +67,32 @@ const songBody = (
 
 const unavailable = (message: string) => HttpServerResponse.text(`Audio unavailable: ${message}`, { status: 502 })
 
+/**
+ * A song's bytes for a player: the whole song (200), or the range its Range
+ * header asks for (206), or 416 when that range is past the end.
+ */
+const rangedResponse = (source: SongSource, range: string | undefined, cacheControl: string) => {
+  const size = source._tag === "Stored" ? source.size : source.download.size
+  const headers = { "accept-ranges": "bytes", "cache-control": cacheControl }
+  const orUnavailable = Effect.orElseSucceed(() => unavailable("reading the song failed"))
+  return Option.match(requestedBytes(range, size), {
+    onNone: () => songBody(source, 0, size - 1, { status: 200, headers }).pipe(orUnavailable),
+    onSome: Option.match({
+      onNone: () =>
+        Effect.succeed(HttpServerResponse.empty({ status: 416, headers: { "content-range": `bytes */${size}` } })),
+      onSome: ({ start, end }) =>
+        songBody(source, start, end, {
+          status: 206,
+          headers: { ...headers, "content-range": `bytes ${start}-${end}/${size}` }
+        }).pipe(orUnavailable)
+    })
+  })
+}
+
+/** An AAC file on disk (audio/mp4) with byte ranges, as `/audio/:videoId` serves songs. */
+export const audioFileResponse = (file: string, size: number, range: string | undefined, cacheControl: string) =>
+  rangedResponse({ _tag: "Stored", path: file, size }, range, cacheControl)
+
 const serveSong = (store: AudioStore["Service"]) =>
   Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest
@@ -80,22 +106,7 @@ const serveSong = (store: AudioStore["Service"]) =>
       Effect.result
     )
     if (opened._tag === "Failure") return unavailable(opened.failure.message)
-    const source = opened.success
-    const size = source._tag === "Stored" ? source.size : source.download.size
-    const headers = { "accept-ranges": "bytes", "cache-control": CACHE_CONTROL }
-    const orUnavailable = Effect.orElseSucceed(() => unavailable("reading the song failed"))
-    return yield* Option.match(requestedBytes(request.headers.range, size), {
-      onNone: () => songBody(source, 0, size - 1, { status: 200, headers }).pipe(orUnavailable),
-      onSome: Option.match({
-        onNone: () =>
-          Effect.succeed(HttpServerResponse.empty({ status: 416, headers: { "content-range": `bytes */${size}` } })),
-        onSome: ({ start, end }) =>
-          songBody(source, start, end, {
-            status: 206,
-            headers: { ...headers, "content-range": `bytes ${start}-${end}/${size}` }
-          }).pipe(orUnavailable)
-      })
-    })
+    return yield* rangedResponse(opened.success, request.headers.range, CACHE_CONTROL)
   })
 
 const serveLoudness = (store: AudioStore["Service"], loudness: Loudness["Service"]) =>
