@@ -45,6 +45,7 @@ expect GET /queue 200
 expect POST /queue/next 409
 expect GET /openapi.json 200
 expect GET /docs 200
+expect GET /lyrics 400
 expect GET /audio/bad 400
 expect GET /audio/dQw4w9WgXcQ 502
 expect GET /audio/bad/loudness 400

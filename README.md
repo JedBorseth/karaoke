@@ -67,6 +67,7 @@ apps/server/      @karaoke/server: Effect services (Catalog, Queue), HTTP handle
                   and karaoke version filtering
   src/audio/      YouTube audio: yt-dlp resolution, the download cache,
                   queue prefetching, GET /audio/:videoId and GET /audio/:videoId/loudness
+  src/lyrics/     Synced lyrics: LRC parser, LRCLIB lookup and SQLite cache
 apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
                   src/phone/ phone remote, src/tv/ TV view (its own lazy chunk),
                   src/queries/ data (LiveQueue follows the SSE stream),
@@ -95,6 +96,8 @@ commit. Bump them together.
 | POST   | `/queue`                   | Queue a singer + song                                        |
 | POST   | `/queue/next`              | Pop the next singer                                          |
 | DELETE | `/queue/:id`               | Remove a queue entry                                         |
+| GET    | `/lyrics`                  | Synced lyrics (`?title=&artist=&durationSeconds=`)           |
+| GET    | `/lyrics/:videoId`         | Synced lyrics for a catalog song by YouTube video ID         |
 | GET    | `/audio/:videoId`          | A song's audio (AAC in MP4), with byte ranges                |
 | GET    | `/audio/:videoId/loudness` | A song's EBU R128 loudness and playback gain (`Loudness`)    |
 
@@ -150,15 +153,16 @@ token server is unauthenticated, so keep it that way.
 
 ### Environment
 
-| Variable                | Default   | Meaning                                                                  |
-| ----------------------- | --------- | ------------------------------------------------------------------------ |
-| `PORT`                  | `3000`    | HTTP port                                                                |
-| `KARAOKE_CATALOG`       | `youtube` | Catalog backend: `youtube` (YouTube Music) or `memory` (offline seed)    |
-| `YTDLP_PATH`            | `yt-dlp`  | yt-dlp executable                                                        |
-| `YTDLP_JS_RUNTIME`      | `node`    | JS runtime yt-dlp uses for YouTube's challenges (`--js-runtimes`)        |
-| `FFMPEG_PATH`           | `ffmpeg`  | ffmpeg executable used for EBU R128 loudness measurement                 |
-| `KARAOKE_DATA_DIR`      | `./data`  | Server data; audio is cached in `<data>/audio` (git-ignored)             |
-| `AUDIO_CACHE_MAX_BYTES` | 1 GiB     | Audio cache size; least recently used songs go first, queued songs never |
+| Variable                | Default              | Meaning                                                                      |
+| ----------------------- | -------------------- | ---------------------------------------------------------------------------- |
+| `PORT`                  | `3000`               | HTTP port                                                                    |
+| `KARAOKE_CATALOG`       | `youtube`            | Catalog backend: `youtube` (YouTube Music) or `memory` (offline seed)        |
+| `YTDLP_PATH`            | `yt-dlp`             | yt-dlp executable                                                            |
+| `YTDLP_JS_RUNTIME`      | `node`               | JS runtime yt-dlp uses for YouTube's challenges (`--js-runtimes`)            |
+| `FFMPEG_PATH`           | `ffmpeg`             | ffmpeg executable used for EBU R128 loudness measurement                     |
+| `KARAOKE_DATA_DIR`      | `./data`             | Server data; audio in `<data>/audio`, lyrics cache in `<data>/lyrics.sqlite` |
+| `AUDIO_CACHE_MAX_BYTES` | 1 GiB                | Audio cache size; least recently used songs go first, queued songs never     |
+| `LRCLIB_URL`            | `https://lrclib.net` | LRCLIB base URL for synced lyrics lookup                                     |
 
 Every song in the queue is downloaded ahead of its turn (two at a time,
 front of the queue first). Prefetching runs yt-dlp at most 400 times a day
