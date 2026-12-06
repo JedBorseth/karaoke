@@ -22,8 +22,8 @@ import { withPrep } from "../src/karaoke/status.ts"
 import { Queue } from "../src/Queue.ts"
 import { Session } from "../src/session/Session.ts"
 
-const READY = SongId.make("fJ9rUzIMcZQ")
-const SEPARATING = SongId.make("1k8craCGpgs")
+const READY = SongId.make("BSTsnWoslP4")
+const SEPARATING = SongId.make("mM3Vmn4pdog")
 
 // A ready track on disk: 100 bytes of instrumental, 40 of vocals.
 const directory = mkdtempSync(join(tmpdir(), "karaoke-api-test-"))
@@ -245,7 +245,7 @@ layer(TestLayer)("queue with prep status", (it) => {
       const client = yield* makeClient
       yield* client.queue.enqueue({ payload: { singer: "Freddie", songId: READY } })
       yield* client.queue.enqueue({ payload: { singer: "Steve", songId: SEPARATING } })
-      yield* client.queue.enqueue({ payload: { singer: "Jon", songId: SongId.make("lDK9QqIzhwk") } })
+      yield* client.queue.enqueue({ payload: { singer: "Jon", songId: SongId.make("YBdyc1WDlBQ") } })
       const queue = yield* client.queue.list()
       assert.deepStrictEqual(
         queue.map((entry) => entry.prep),

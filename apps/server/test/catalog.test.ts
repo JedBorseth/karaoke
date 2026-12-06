@@ -371,6 +371,33 @@ describe("audioTrackFor", () => {
     const video = searchedSong("v1d30123", "Anti-Hero (Lyrics)", [{ name: "Lyric Vibes" }])
     expect(audioTrackFor(video, [song])).toEqual(Option.some(song))
   })
+
+  // The music video the phone used to list for "Bohemian Rhapsody": YouTube
+  // titles it "(Digital Remaster)" and it runs 360 s; the album track runs 355 s.
+  const queen: ArtistCredit = { id: "UCEPMVbUzImPl4p8k4LkGevA", name: "Queen" }
+  const rhapsody = makeSong("BSTsnWoslP4", "Bohemian Rhapsody", [queen], {
+    album: { id: "MPREb_eEpQf8QskKl", name: "A Night At The Opera" },
+    durationSeconds: 355
+  })
+  const liveAid = makeSong("l1v3a1d0001", "Bohemian Rhapsody (Live Aid)", [queen], { durationSeconds: 150 })
+
+  test("reads past a remaster label to the album track", () => {
+    const video = makeSong("fJ9rUzIMcZQ", "Bohemian Rhapsody (Digital Remaster)", [queen], { durationSeconds: 360 })
+    expect(audioTrackFor(video, [liveAid, rhapsody])).toEqual(Option.some(rhapsody))
+    const tail = makeSong("v1d30123", "Bohemian Rhapsody - Remastered 2011", [queen], { durationSeconds: 360 })
+    expect(audioTrackFor(tail, [rhapsody])).toEqual(Option.some(rhapsody))
+  })
+
+  test("prefers the track with the very same title to one that only matches without its remaster label", () => {
+    const remaster = makeSong("r3m4st3r001", "Bohemian Rhapsody (2011 Remaster)", [queen], { durationSeconds: 354 })
+    const video = makeSong("fJ9rUzIMcZQ", "Bohemian Rhapsody (2011 Remaster)", [queen], { durationSeconds: 360 })
+    expect(audioTrackFor(video, [rhapsody, remaster])).toEqual(Option.some(remaster))
+  })
+
+  test("never swaps a live video for the studio track", () => {
+    const video = makeSong("v1d30123", "Bohemian Rhapsody (Live Aid 1985)", [queen], { durationSeconds: 400 })
+    expect(audioTrackFor(video, [rhapsody])).toEqual(Option.none())
+  })
 })
 
 describe("cleanVideoTitle", () => {

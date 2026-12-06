@@ -1,8 +1,9 @@
 // Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
 
 import type { LyricLine, LyricsQuery, Song } from "@karaoke/api"
-import { Array as Arr, Config, Context, Effect, flow, Layer, Option, Order, pipe, Schema } from "effect"
+import { Array as Arr, Config, Context, Effect, flow, Layer, Option, Order, pipe, Schema, String as Str } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
+import { cleanVideoTitle } from "../catalog/mapping.ts"
 import { parseLrc } from "./lrc.ts"
 
 /*
@@ -44,13 +45,115 @@ const decodeRecords = Schema.decodeUnknownOption(Schema.Array(Schema.Unknown))
 // MATCHING
 
 /**
- * Titles music services add to that the lyrics databases usually leave off:
- * "(feat. …)", "(Remastered 2011)", "- Radio Edit", "[Official Video]".
+ * Changes when lookups start finding lyrics they missed before, so a miss
+ * kept under an older matcher is asked again (see `TimedLyrics`).
  */
-const DECORATION =
-  /\s*(?:[([](?:feat\.?|ft\.?|with|remaster(?:ed)?|\d{4} remaster|official|live|radio edit|explicit|clean|mono|stereo|version|bonus)[^)\]]*[)\]]|-\s*(?:remaster(?:ed)?|\d{4} remaster|radio edit|single version|mono|stereo).*$)/gi
+export const MATCHER_VERSION = 1
 
-export const plainTitle = (title: string): string => title.replace(DECORATION, "").trim()
+/** Words that start a bracket about who else is on the song, or where it was played: "(feat. X)", "(Live at …)". */
+const LEAD_WORDS = String.raw`feat|ft|featuring|with|prod|live`
+
+/**
+ * Words that make a bracket a version or upload label wherever they stand
+ * in it: "(Digital Remaster)", "(2011 Remaster)", "[Official Music Video]",
+ * "(From "Frozen")", "(Radio Edit)", "(Taylor's Version)".
+ */
+const LABEL_WORDS = String.raw`remaster(?:ed)?|official|video|audio|lyrics?|visuali[sz]er|explicit|clean|mono|stereo|version|edit|(?:re)?mix|bonus|hd|hq|4k|\d{3,4}p|m\/?v|from|soundtrack|ost|anniversary|deluxe|edition`
+
+/** A bracket, closed or cut short, that labels a version or upload rather than naming the song. */
+const LABEL_BRACKET = new RegExp(
+  String.raw`\s*[([](?:\s*(?:${LEAD_WORDS})\b|[^)\]]*\b(?:${LABEL_WORDS})\b)[^)\]]*(?:[)\]]|$)`,
+  "gi"
+)
+
+/** A " - Remastered 2011", " - Live at Wembley", " - From "Frozen"" tail. */
+const LABEL_TAIL = new RegExp(String.raw`\s+[-–—]\s+[^-–—]*\b(?:${LABEL_WORDS}|live)\b.*$`, "i")
+
+/** A " | Official Video" tail. */
+const PIPE_TAIL = /\s+\|\s+.*$/
+
+/** A "feat. X" outside brackets, at the end of a title. */
+const FEAT_TAIL = /\s+(?:feat\.?|ft\.?|featuring)\s+.*$/i
+
+const DOUBLED_SPACES = /\s{2,}/g
+
+/**
+ * A title as the lyrics databases keep it: no "Artist - " around it, and
+ * none of what music services add: "(feat. …)", "(Digital Remaster)", "-
+ * Radio Edit", "[Official Video]". Brackets that are part of the name stay:
+ * "(Sittin' On) The Dock of the Bay".
+ */
+export const plainTitle = (title: string, artist?: string): string => {
+  const bare = artist === undefined ? title : cleanVideoTitle(title, [{ name: artist }])
+  const plain = bare
+    .replace(LABEL_BRACKET, " ")
+    .replace(LABEL_TAIL, "")
+    .replace(PIPE_TAIL, "")
+    .replace(FEAT_TAIL, "")
+    .replace(DOUBLED_SPACES, " ")
+    .trim()
+  return plain === "" ? title.trim() : plain
+}
+
+/** What joins several artists in one credit: "A & B", "A, B", "A feat. B", "A x B". */
+const ARTIST_JOINER = /\s*(?:,|&|\+|\/|;|\bx\b|\band\b|\bwith\b|\bvs\.?|\bfeat\.?|\bft\.?|\bfeaturing\b)\s*/i
+
+/** YouTube's channel suffixes: "Queen - Topic", "AdeleVEVO". */
+const CHANNEL_SUFFIX = /\s*-\s*topic$|vevo$/i
+
+/**
+ * The names to ask LRCLIB under for a credit, best first: the whole credit
+ * ("Simon & Garfunkel"), then the first artist it joins ("Bruno Mars" of
+ * "Bruno Mars & Anderson .Paak").
+ */
+export const artistNames = (artist: string): ReadonlyArray<string> => {
+  const whole = artist.replace(CHANNEL_SUFFIX, "").trim() || artist.trim()
+  const first = whole.split(ARTIST_JOINER)[0]?.trim() ?? ""
+  return Arr.dedupe(Arr.filter([whole, first], (name) => name !== ""))
+}
+
+const ACCENT = /\p{M}/gu
+const NOT_LETTER_OR_DIGIT = /[^\p{L}\p{N}]+/gu
+
+/** Lowercase letters and digits only, no accents, "&" as "and": "Beyoncé" -> "beyonce". */
+export const comparable = (text: string): string =>
+  text.normalize("NFKD").replace(ACCENT, "").toLowerCase().replace(/&/g, " and ").replace(NOT_LETTER_OR_DIGIT, "")
+
+/** Any bracket, closed or cut short. */
+const ANY_BRACKET = /\s*[([][^)\]]*(?:[)\]]|$)/g
+
+/** A title's comparable forms: plain, and with every bracket left out ("Song (Who Loves Me)" is "Song"). */
+const titleForms = (title: string, artist: string): ReadonlyArray<string> => {
+  const plain = plainTitle(title, artist)
+  return Arr.filter(Arr.dedupe([comparable(plain), comparable(plain.replace(ANY_BRACKET, ""))]), Str.isNonEmpty)
+}
+
+/** The same artist: the same name, or one name holding the other ("The Weeknd", "Weeknd"). */
+const isSameName = (left: string, right: string): boolean =>
+  left === right || (Math.min(left.length, right.length) >= 3 && (left.includes(right) || right.includes(left)))
+
+/** A live recording's label: "(Live)", "[Live at Wembley]", " - Live 1986". */
+const LIVE_LABEL = /[([]\s*live\b|\s[-–—]\s+live\b/i
+
+/**
+ * Whether a record is the song asked for: the same title, by one of the
+ * same artists, and live only when the song is (a live take is timed to
+ * another performance).
+ */
+const isSameSong = (record: LrclibRecord, query: LyricsQuery): boolean => {
+  const titles = titleForms(query.title, query.artist)
+  const recordTitles = titleForms(record.trackName, record.artistName)
+  const names = Arr.filter(Arr.map(artistNames(query.artist), comparable), Str.isNonEmpty)
+  const recordNames = Arr.filter(
+    Arr.map([record.artistName, ...record.artistName.split(ARTIST_JOINER)], comparable),
+    Str.isNonEmpty
+  )
+  return (
+    Arr.some(titles, (title) => Arr.contains(recordTitles, title)) &&
+    Arr.some(names, (name) => Arr.some(recordNames, (other) => isSameName(name, other))) &&
+    (LIVE_LABEL.test(query.title) || !LIVE_LABEL.test(record.trackName))
+  )
+}
 
 /** The query for a catalog song, or none when it lacks a length or artist to match against. */
 export const queryOf = (song: Song): Option.Option<LyricsQuery> => {
@@ -68,17 +171,42 @@ export const queryOf = (song: Song): Option.Option<LyricsQuery> => {
 const durationGap = (record: LrclibRecord, query: LyricsQuery): number =>
   record.duration === null ? Infinity : Math.abs(record.duration - query.durationSeconds)
 
-const byGap = (query: LyricsQuery) => Order.mapInput(Order.Number, (record: LrclibRecord) => durationGap(record, query))
+/**
+ * How closely a record's own title is the song's: 0 the catalog's title as
+ * it is, 1 the plain title, 2 the same song under a label ("Song (Mono)").
+ */
+const titleRank = (record: LrclibRecord, query: LyricsQuery): number => {
+  const recordTitle = comparable(record.trackName)
+  return recordTitle === comparable(query.title)
+    ? 0
+    : recordTitle === comparable(plainTitle(query.title, query.artist))
+      ? 1
+      : 2
+}
+
+/** The closest title first, then the closest length. */
+const byFit = (query: LyricsQuery) =>
+  Order.combine(
+    Order.mapInput(Order.Number, (record: LrclibRecord) => titleRank(record, query)),
+    Order.mapInput(Order.Number, (record: LrclibRecord) => durationGap(record, query))
+  )
 
 /**
- * The best timed record: one that is not instrumental, has timed lyrics that
- * parse, and is as long as the song; the closest length wins.
+ * The best timed record: the same song (title and artist), not
+ * instrumental, with timed lyrics that parse, and as long as the song,
+ * since a copy of another length (a music video's intro, a radio edit)
+ * would sing out of sync. The closest title, then the closest length, wins.
  */
 export const bestMatch = (records: ReadonlyArray<LrclibRecord>, query: LyricsQuery): Option.Option<Lines> =>
   pipe(
     records,
-    Arr.filter((record) => record.instrumental !== true && durationGap(record, query) <= MAX_DURATION_GAP_SECONDS),
-    Arr.sort(byGap(query)),
+    Arr.filter(
+      (record) =>
+        record.instrumental !== true &&
+        durationGap(record, query) <= MAX_DURATION_GAP_SECONDS &&
+        isSameSong(record, query)
+    ),
+    Arr.sort(byFit(query)),
     Arr.findFirst((record) => Option.flatMap(Option.fromNullishOr(record.syncedLyrics), parseLrc))
   )
 
@@ -113,9 +241,43 @@ const urlOf = (baseUrl: string, path: string, params: Record<string, string>): U
   return url
 }
 
+/** One request to LRCLIB. */
+export type Ask = Readonly<{ path: "/api/get" | "/api/search"; params: Readonly<Record<string, string>> }>
+
 /**
- * Timed lines for a song: first the exact record LRCLIB keeps for this
- * title, artist, and length, then a search under the plain title.
+ * What to ask LRCLIB for a song, in order, each once: the exact record for
+ * the title, artist and length as the catalog has them, then for the plain
+ * title, then searches under the plain title for each of the credit's
+ * names, then a search on all the words.
+ */
+export const asksFor = (query: LyricsQuery): ReadonlyArray<Ask> => {
+  const title = query.title.trim()
+  const plain = plainTitle(title, query.artist)
+  const names = artistNames(query.artist)
+  const artist = names[0] ?? query.artist
+  const duration = String(Math.round(query.durationSeconds))
+  const asks: ReadonlyArray<Ask> = [
+    { path: "/api/get", params: { track_name: title, artist_name: query.artist, duration } },
+    { path: "/api/get", params: { track_name: plain, artist_name: artist, duration } },
+    ...Arr.map(names, (name): Ask => ({ path: "/api/search", params: { track_name: plain, artist_name: name } })),
+    { path: "/api/search", params: { q: `${artist} ${plain}` } }
+  ]
+  return Arr.dedupeWith(asks, (left, right) => JSON.stringify(left) === JSON.stringify(right))
+}
+
+const recordsOf = (path: Ask["path"], json: Option.Option<unknown>): ReadonlyArray<LrclibRecord> =>
+  path === "/api/get"
+    ? Option.toArray(Option.flatMap(json, decodeRecord))
+    : pipe(
+        Option.flatMap(json, decodeRecords),
+        Option.getOrElse((): ReadonlyArray<unknown> => []),
+        Arr.map((record) => decodeRecord(record)),
+        Arr.getSomes
+      )
+
+/**
+ * Timed lines for a song: each of `asksFor` in turn, until one answers
+ * with a record that fits the song (`bestMatch`).
  */
 export const fetchTimedLines = (
   client: HttpClient.HttpClient,
@@ -123,32 +285,14 @@ export const fetchTimedLines = (
   query: LyricsQuery
 ): Effect.Effect<Option.Option<Lines>, LrclibError> =>
   Effect.gen(function* () {
-    const exact = yield* getJson(
-      client,
-      urlOf(baseUrl, "/api/get", {
-        track_name: query.title,
-        artist_name: query.artist,
-        duration: String(Math.round(query.durationSeconds))
-      })
-    )
-    const exactMatch = bestMatch(Option.toArray(Option.flatMap(exact, decodeRecord)), query)
-    if (Option.isSome(exactMatch)) {
-      return exactMatch
+    for (const ask of asksFor(query)) {
+      const json = yield* getJson(client, urlOf(baseUrl, ask.path, ask.params))
+      const match = bestMatch(recordsOf(ask.path, json), query)
+      if (Option.isSome(match)) {
+        return match
+      }
     }
-    const found = yield* getJson(
-      client,
-      urlOf(baseUrl, "/api/search", {
-        track_name: plainTitle(query.title) || query.title,
-        artist_name: query.artist
-      })
-    )
-    const records = pipe(
-      Option.flatMap(found, decodeRecords),
-      Option.getOrElse((): ReadonlyArray<unknown> => []),
-      Arr.map((record) => decodeRecord(record)),
-      Arr.getSomes
-    )
-    return bestMatch(records, query)
+    return Option.none<Lines>()
   })
 
 export class Lrclib extends Context.Service<
