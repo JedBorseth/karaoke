@@ -1,6 +1,11 @@
 import { Api } from "@karaoke/api"
 import { Effect, Layer } from "effect"
 import { HttpApiBuilder, HttpApiScalar } from "effect/http-api"
+import { AudioSourceLive } from "./audio/audio.ts"
+import { AudioStoreLive } from "./audio/audioStore.ts"
+import { PrefetcherLive } from "./audio/prefetch.ts"
+import { QueuePrefetchLive } from "./audio/queuePrefetch.ts"
+import { AudioRoutes } from "./audio/routes.ts"
 import { Queue } from "./Queue.ts"
 import { Songs } from "./Songs.ts"
 
@@ -33,6 +38,7 @@ const QueueHandlers = HttpApiBuilder.group(
   })
 )
 
+/** Built once per server: the API handlers and the audio prefetcher share the same queue. */
 const Services = Queue.layerMemory.pipe(Layer.provideMerge(Songs.layerMemory))
 
 /** Every group's handlers, backed by fresh in-memory services. Tests use this directly. */
@@ -42,4 +48,16 @@ const ApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pi
 
 const DocsRoute = HttpApiScalar.layer(Api, { path: "/docs" })
 
-export const Routes = Layer.mergeAll(ApiRoutes, DocsRoute)
+/**
+ * YouTube audio: yt-dlp links, the disk cache and the prefetcher. Needs the
+ * platform's FileSystem, Path and ChildProcessSpawner (NodeServices).
+ */
+const AudioLive = PrefetcherLive.pipe(Layer.provideMerge(AudioStoreLive), Layer.provideMerge(AudioSourceLive))
+
+/** Downloads the queue's songs ahead of their turn. */
+const QueueAudio = QueuePrefetchLive.pipe(Layer.provide(Services))
+
+/** `/audio/:videoId` is a plain router route, outside the HttpApi contract (see audio/routes.ts). */
+const AudioServing = Layer.mergeAll(AudioRoutes, QueueAudio).pipe(Layer.provide(AudioLive))
+
+export const Routes = Layer.mergeAll(ApiRoutes, DocsRoute, AudioServing)

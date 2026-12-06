@@ -1,0 +1,44 @@
+# Third-party notices
+
+This repository includes code adapted from the projects below. Files adapted
+from them say so in a header comment.
+
+## joshborseth/music
+
+<https://github.com/joshborseth/music>. Adapted in `apps/server/src/audio/`
+(yt-dlp audio resolution, the download cache, serve-while-downloading,
+prefetching and byte-range serving) and their tests.
+
+```
+MIT License
+
+Copyright (c) 2026 Joshua Borseth
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Tools run as separate programs
+
+The server runs these as subprocesses or talks to them over HTTP; none of
+their code is included here.
+
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp): Unlicense.
+- [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider):
+  GPL-3.0. Installed separately as a yt-dlp plugin and a local token server
+  (`scripts/systemd/karaoke-pot.service`).
