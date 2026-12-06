@@ -1,0 +1,26 @@
+@import "tailwindcss";
+
+@theme {
+  --color-stage: #0b0b12;
+  --color-panel: #161622;
+  --color-line: #2a2a3d;
+  --color-spot: #ffd60a;
+  --color-glow: #ff4fa3;
+  --font-display: "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+/*
+ * Karaoke word wipe. A mount sets --wipe (0% to 100%) on each word from the
+ * playback clock; the gradient repaints on the compositor without a render.
+ */
+.lyric-word {
+  background-image: linear-gradient(90deg, var(--color-spot) var(--wipe, 0%), rgb(255 255 255 / 0.85) var(--wipe, 0%));
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+}

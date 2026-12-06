@@ -36,6 +36,11 @@ export class QueueApi extends HttpApiGroup.make("queue")
     HttpApiEndpoint.get("list", "/", {
       success: Schema.Array(QueueEntry)
     }),
+    // Server-sent events: the whole queue once on connect, then again after
+    // every change. Clients replace their copy with each event.
+    HttpApiEndpoint.get("events", "/events", {
+      success: HttpApiSchema.StreamSse({ data: Schema.Array(QueueEntry), keepAlive: "20 seconds" })
+    }),
     HttpApiEndpoint.post("enqueue", "/", {
       payload: Enqueue,
       success: QueueEntry,

@@ -2,6 +2,9 @@
   "name": "@karaoke/server",
   "private": true,
   "type": "module",
+  "exports": {
+    "./http": "./src/http.ts"
+  },
   "scripts": {
     "dev": "node --watch src/main.ts",
     "start": "node src/main.ts",
