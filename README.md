@@ -70,6 +70,8 @@ apps/server/      @karaoke/server: Effect services (Catalog, Queue), HTTP handle
   src/lyrics/     Synced lyrics: LRC parser, LRCLIB lookup and SQLite cache
 apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
                   src/phone/ phone remote, src/tv/ TV view (its own lazy chunk),
+                  src/tv/visuals/ the TV's cover-colored WebGL 2 backdrop
+                  (press V on the TV to turn it off),
                   src/queries/ data (LiveQueue follows the SSE stream),
                   src/services/KaraokeApi.ts typed client over the Api contract.
                   Tests (*.test.ts) run headless in Node with Effect UI's
