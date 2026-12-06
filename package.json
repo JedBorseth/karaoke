@@ -7,16 +7,25 @@
     "effect": "4.2.1"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.10",
+    "@effect/vitest": "4.2.1",
     "@types/node": "^26.6.11",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vitest": "5.1.2"
   },
   "description": "Karaoke app — Effect HTTP API",
   "scripts": {
     "dev": "node --watch src/main.ts",
     "start": "node src/main.ts",
-    "typecheck": "tsc"
+    "typecheck": "tsc",
+    "lint": "biome check .",
+    "lint:fix": "biome check --write .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "check": "pnpm typecheck && pnpm lint && pnpm test"
   },
   "engines": {
     "node": ">=24"
-  }
+  },
+  "packageManager": "pnpm@11.8.0"
 }

@@ -9,7 +9,7 @@ const SystemHandlers = HttpApiBuilder.group(Api, "system", (handlers) => handler
 const SongsHandlers = HttpApiBuilder.group(
   Api,
   "songs",
-  Effect.fn(function*(handlers) {
+  Effect.fn(function* (handlers) {
     const songs = yield* Songs
     return handlers.handleAll({
       list: ({ query }) => songs.list(query.search),
@@ -22,7 +22,7 @@ const SongsHandlers = HttpApiBuilder.group(
 const QueueHandlers = HttpApiBuilder.group(
   Api,
   "queue",
-  Effect.fn(function*(handlers) {
+  Effect.fn(function* (handlers) {
     const queue = yield* Queue
     return handlers.handleAll({
       list: () => queue.list,
@@ -35,10 +35,10 @@ const QueueHandlers = HttpApiBuilder.group(
 
 const Services = Queue.layerMemory.pipe(Layer.provideMerge(Songs.layerMemory))
 
-const ApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
-  Layer.provide([SystemHandlers, SongsHandlers, QueueHandlers]),
-  Layer.provide(Services)
-)
+/** Every group's handlers, backed by fresh in-memory services. Tests use this directly. */
+export const ApiHandlers = Layer.mergeAll(SystemHandlers, SongsHandlers, QueueHandlers).pipe(Layer.provide(Services))
+
+const ApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(Layer.provide(ApiHandlers))
 
 const DocsRoute = HttpApiScalar.layer(Api, { path: "/docs" })
 

@@ -1,11 +1,14 @@
 import { Context, Effect, Layer } from "effect"
 import { type CreateSong, Song, SongId, SongNotFound } from "../domain/Song.ts"
 
-export class Songs extends Context.Service<Songs, {
-  list(search: string | undefined): Effect.Effect<ReadonlyArray<Song>>
-  getById(id: SongId): Effect.Effect<Song, SongNotFound>
-  create(input: CreateSong): Effect.Effect<Song>
-}>()("karaoke/Songs") {
+export class Songs extends Context.Service<
+  Songs,
+  {
+    list(search: string | undefined): Effect.Effect<ReadonlyArray<Song>>
+    getById(id: SongId): Effect.Effect<Song, SongNotFound>
+    create(input: CreateSong): Effect.Effect<Song>
+  }
+>()("karaoke/Songs") {
   /** In-memory catalog. Swap for a SQL-backed layer once we pick a database. */
   static readonly layerMemory = Layer.sync(Songs, () => {
     const songs = new Map<SongId, Song>()
@@ -28,7 +31,7 @@ export class Songs extends Context.Service<Songs, {
           const q = search.toLowerCase()
           return all.filter((s) => s.title.toLowerCase().includes(q) || s.artist.toLowerCase().includes(q))
         }),
-      getById: Effect.fn("Songs.getById")(function*(id) {
+      getById: Effect.fn("Songs.getById")(function* (id) {
         const song = songs.get(id)
         if (song === undefined) return yield* new SongNotFound({ id })
         return song
