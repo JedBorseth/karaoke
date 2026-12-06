@@ -14,9 +14,11 @@
     "smoke": "cd ../.. && .github/scripts/smoke.sh"
   },
   "dependencies": {
-    "@karaoke/api": "workspace:*",
     "@effect/platform-node": "catalog:",
+    "@karaoke/api": "workspace:*",
+    "@karaoke/dsp": "workspace:*",
     "effect": "catalog:",
+    "onnxruntime-node": "1.26.0",
     "youtubei.js": "catalog:"
   },
   "devDependencies": {

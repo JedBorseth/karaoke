@@ -5,11 +5,13 @@ import { HttpApiBuilder, HttpApiScalar } from "effect/http-api"
 import { Loudness } from "./analysis/loudness.ts"
 import { AudioSourceLive } from "./audio/audio.ts"
 import { AudioStoreLive } from "./audio/audioStore.ts"
-import { PrefetcherLive } from "./audio/prefetch.ts"
+import { AfterDownload, DownloadFailed, PrefetcherLive } from "./audio/prefetch.ts"
 import { QueuePrefetchLive } from "./audio/queuePrefetch.ts"
 import { AudioRoutes } from "./audio/routes.ts"
 import { Catalog } from "./catalog/index.ts"
 import { Database } from "./db/Database.ts"
+import { KaraokeHandlers } from "./karaoke/routes.ts"
+import { KaraokePrep, KaraokePrepLive } from "./karaoke/service.ts"
 import { Lrclib, queryOf } from "./lyrics/lrclib.ts"
 import { TimedLyrics, TimedLyricsLive, TimedLyricsMemory } from "./lyrics/service.ts"
 import { Queue } from "./Queue.ts"
@@ -30,14 +32,18 @@ const SongsHandlers = HttpApiBuilder.group(
   })
 )
 
-const QueueHandlers = HttpApiBuilder.group(
+/** Needs `Queue`, `KaraokePrep` and `Session`. */
+export const QueueHandlers = HttpApiBuilder.group(
   Api,
   "queue",
   Effect.fn(function* (handlers) {
     const queue = yield* Queue
+    const prep = yield* KaraokePrep
     const session = yield* Session
     return handlers.handleAll({
-      list: () => queue.list,
+      // Each entry carries its song's prep status (vocal separation); the
+      // session's stream sends it too, "Preparing… 40%".
+      list: () => Effect.flatMap(queue.list, prep.annotate),
       events: () => Effect.succeed(session.watch),
       enqueue: ({ payload }) => queue.enqueue(payload),
       next: () => queue.next,
@@ -93,9 +99,14 @@ export const LyricsHandlers = HttpApiBuilder.group(
   })
 )
 
-const AllHandlers = Layer.mergeAll(SystemHandlers, SongsHandlers, QueueHandlers, SessionHandlers, LyricsHandlers).pipe(
-  Layer.provide(Session.layer)
-)
+const AllHandlers = Layer.mergeAll(
+  SystemHandlers,
+  SongsHandlers,
+  QueueHandlers,
+  SessionHandlers,
+  LyricsHandlers,
+  KaraokeHandlers
+).pipe(Layer.provide(Session.layer))
 
 /** No-network, in-memory lyrics stub for tests that don't exercise `/lyrics`. */
 const LyricsStub = TimedLyricsMemory.pipe(
@@ -103,15 +114,17 @@ const LyricsStub = TimedLyricsMemory.pipe(
 )
 
 /**
- * Every group's handlers, backed by an in-memory Queue and no-network lyrics
- * stub, requiring a `Catalog` layer so tests can supply an in-memory catalog directly.
+ * Every group's handlers, backed by an in-memory Queue, no-network lyrics
+ * stub and no vocal separation, requiring a `Catalog` layer so tests can
+ * supply an in-memory catalog directly.
  */
 export const ApiHandlers = Layer.mergeAll(
   SystemHandlers,
   SongsHandlers,
   Layer.mergeAll(QueueHandlers, SessionHandlers).pipe(Layer.provide(Session.layer)),
-  LyricsHandlers.pipe(Layer.provide(LyricsStub))
-).pipe(Layer.provide(Queue.layerMemory))
+  LyricsHandlers.pipe(Layer.provide(LyricsStub)),
+  KaraokeHandlers
+).pipe(Layer.provide(Queue.layerMemory), Layer.provide(KaraokePrep.layerNone))
 
 /**
  * The HttpApi routes alone, backed by the in-memory catalog, without docs or
@@ -132,24 +145,36 @@ const ServerApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json"
 
 const DocsRoute = HttpApiScalar.layer(Api, { path: "/docs" })
 
-/**
- * YouTube audio: yt-dlp links, the disk cache and the prefetcher. Needs the
- * platform's FileSystem, Path and ChildProcessSpawner (NodeServices).
- */
-const AudioLive = PrefetcherLive.pipe(Layer.provideMerge(AudioStoreLive), Layer.provideMerge(AudioSourceLive))
-
-/** `/audio/:videoId` and `/audio/:videoId/loudness` are plain router routes, outside the HttpApi contract (see audio/routes.ts). */
-const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(
-  Layer.provide(AudioLive),
-  Layer.provide(Loudness.layer)
+/** The prefetcher tells vocal separation when each song lands, or fails to. */
+const PrefetchHooks = Layer.mergeAll(
+  Layer.effect(AfterDownload)(Effect.map(KaraokePrep, (prep) => prep.afterDownload)),
+  Layer.effect(DownloadFailed)(Effect.map(KaraokePrep, (prep) => prep.downloadFailed))
 )
 
 /**
+ * YouTube audio: yt-dlp links, the disk cache and the prefetcher, and the
+ * vocal separation of the queue's songs once they are downloaded. Needs the
+ * `Queue` and the platform's FileSystem, Path and ChildProcessSpawner
+ * (NodeServices).
+ */
+const AudioLive = PrefetcherLive.pipe(
+  Layer.provide(PrefetchHooks),
+  Layer.provideMerge(KaraokePrepLive),
+  Layer.provideMerge(AudioStoreLive),
+  Layer.provideMerge(AudioSourceLive)
+)
+
+/** `/audio/:videoId` and `/audio/:videoId/loudness` are plain router routes, outside the HttpApi contract (see audio/routes.ts). */
+const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(Layer.provide(Loudness.layer))
+
+/**
  * Full server routes. Shares one SQLite-backed `Queue` (in `KARAOKE_DATA_DIR`)
- * across the HTTP handlers (and their one `Session`) and `QueuePrefetchLive`; requires `Catalog` and
- * Node services.
+ * and one `KaraokePrep` across the HTTP handlers (and their one `Session`),
+ * `QueuePrefetchLive` and vocal separation; requires `Catalog` and Node
+ * services.
  */
 export const Routes = Layer.mergeAll(ServerApiRoutes, DocsRoute, AudioServing).pipe(
+  Layer.provide(AudioLive),
   Layer.provide(Queue.layerSqlite),
   Layer.provide(Database.layer)
 )

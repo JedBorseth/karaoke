@@ -16,7 +16,8 @@ import { AudioStore } from "./audioStore.ts"
  * counts against a daily limit, and a run of failures (YouTube pushing back,
  * or yt-dlp missing) pauses prefetching for a while.
  *
- * Once a song is downloaded whole, the `AfterDownload` hook runs for it.
+ * Once a song is downloaded whole, the `AfterDownload` hook runs for it;
+ * when its download fails, `DownloadFailed` does.
  */
 
 /** Whose plan: the room's singer queue (`Queue:<room>`) or a page someone is browsing (`Page:<owner>`). */
@@ -39,14 +40,19 @@ export class Prefetcher extends Context.Service<
 
 /**
  * Runs after a prefetch job has the whole song on disk. The default does
- * nothing; provide it to `PrefetcherLive` to chain more work.
- *
- * TODO(separation): the vocal-separation PR provides this to queue the song
- * for Demucs, so its backing track is ready before its turn.
+ * nothing; the server provides it to `PrefetcherLive` so vocal separation
+ * (`karaoke/service.ts`) picks the song up, its backing track ready before
+ * its turn.
  */
 export const AfterDownload = Context.Reference<(videoId: string) => Effect.Effect<void>>("karaoke/AfterDownload", {
   defaultValue: () => () => Effect.void
 })
+
+/** Runs when a prefetch job could not download a song, with why. The default does nothing. */
+export const DownloadFailed = Context.Reference<(videoId: string, message: string) => Effect.Effect<void>>(
+  "karaoke/DownloadFailed",
+  { defaultValue: () => () => Effect.void }
+)
 
 const WORKERS = 2
 /** yt-dlp runs prefetching may spend in a day, leaving room for real plays. */
@@ -138,6 +144,7 @@ export const PrefetcherLive = Layer.effect(Prefetcher)(
     const store = yield* AudioStore
     const audioSource = yield* AudioSource
     const afterDownloadHook = yield* AfterDownload
+    const downloadFailedHook = yield* DownloadFailed
     const plans = new Map<PlanSource, Array<PrefetchJob>>()
     const running = new Set<string>()
     const wake = yield* Queue.sliding<void>(WORKERS)
@@ -180,6 +187,10 @@ export const PrefetcherLive = Layer.effect(Prefetcher)(
           yield* afterDownload(job)
         } else {
           yield* Effect.logWarning("Prefetching a song failed", job.videoId, Cause.pretty(exit.cause))
+          if (job.kind === "Download") {
+            const error = Cause.squash(exit.cause)
+            yield* downloadFailedHook(job.videoId, error instanceof Error ? error.message : String(error))
+          }
         }
       }).pipe(
         Effect.ensuring(

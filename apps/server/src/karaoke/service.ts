@@ -1,0 +1,450 @@
+// Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
+
+import { fileURLToPath } from "node:url"
+import type { PrepStatus, QueueEntry } from "@karaoke/api"
+import {
+  Array as Arr,
+  Config,
+  Context,
+  Duration,
+  Effect,
+  Queue as EffectQueue,
+  FileSystem,
+  Layer,
+  Option,
+  Order,
+  Path,
+  Schema,
+  Stream,
+  SubscriptionRef
+} from "effect"
+import { ChildProcess, ChildProcessSpawner } from "effect/process"
+import { AudioStore } from "../audio/audioStore.ts"
+import { queueVideoIds } from "../audio/queuePrefetch.ts"
+import { Queue } from "../Queue.ts"
+import { type KaraokePart, makeKaraokeCache, type TrackFile } from "./cache.ts"
+import {
+  type Device,
+  type DeviceSetting,
+  deviceLabel,
+  NVIDIA_SMI_ARGS,
+  parseDeviceSetting,
+  parseGpus,
+  pickDevice
+} from "./device.ts"
+import { checkModel, KARAOKE_MODEL } from "./model.ts"
+import { RunnerArgsJson } from "./runnerArgs.ts"
+import {
+  initialState,
+  nextSong,
+  type PrepState,
+  progressOf,
+  sameStatuses,
+  spareBytes,
+  statusesFor,
+  statusesOf,
+  withPrep
+} from "./status.ts"
+
+/*
+ * Karaoke tracks: each queued song's instrumental and its vocals, separated
+ * by HT-Demucs (`runner.ts`) and kept on disk (`cache.ts`). The singer
+ * queue drives it: its songs download ahead (the prefetcher), and as each
+ * one lands (`afterDownload`), one worker separates them in queue order, one
+ * song at a time, on the GPU when there is one. Every change to a queued
+ * song's prep status is pushed to `statuses`; the session (`Session.ts`)
+ * sends it with the queue on `GET /queue/events`, and holds a song's turn
+ * until its backing track is ready.
+ *
+ * Without the model (never exported, or a broken export) every song reads
+ * `Unavailable` and plays with its original vocals.
+ */
+
+/** The longest one song's separation may take: a 15-minute song on a busy CPU. */
+const RUN_TIMEOUT = Duration.minutes(40)
+const MAX_SECONDS = 15 * 60
+/** Without the model, it is looked for again after this long (on a queue change). */
+const MODEL_RETRY_MS = 60 * 1000
+/**
+ * The memory the box must have free before a song starts: a run of a
+ * four-minute song peaks at about 3 GB on the CPU, 1.5 GB with a GPU.
+ */
+const DEFAULT_MIN_FREE_BYTES = 3 * 1024 * 1024 * 1024
+const MEMORY_POLL = Duration.seconds(15)
+/** About ten megabytes a song: a few hundred songs. */
+const DEFAULT_MAX_BYTES = 2 * 1024 * 1024 * 1024
+/** Four threads measured as fast as more, and leave the box room. */
+const DEFAULT_THREADS = 4
+const NVIDIA_SMI_TIMEOUT = Duration.seconds(10)
+/** Log lines of a failed run kept for its error. */
+const LOG_LINES = 20
+
+export class KaraokePrep extends Context.Service<
+  KaraokePrep,
+  {
+    /** Each queued song's prep status, by video id: now, then again after every change. */
+    readonly statuses: Stream.Stream<ReadonlyMap<string, PrepStatus>>
+    /**
+     * The queue with each entry's prep status now. A song the worker hasn't
+     * seen queued yet reads `Downloading` (or `Unavailable`) until it has.
+     */
+    readonly annotate: (entries: ReadonlyArray<QueueEntry>) => Effect.Effect<ReadonlyArray<QueueEntry>>
+    /** The prefetcher has the song on disk: it can be separated. */
+    readonly afterDownload: (videoId: string) => Effect.Effect<void>
+    /** The prefetcher could not download the song. */
+    readonly downloadFailed: (videoId: string, message: string) => Effect.Effect<void>
+    /** A made track's file, when the song has one. */
+    readonly file: (videoId: string, part: KaraokePart) => Effect.Effect<Option.Option<TrackFile>>
+  }
+>()("karaoke/KaraokePrep") {
+  /** No separation: no statuses and no tracks, and the queue as it is. For tests and in-process servers. */
+  static readonly layerNone = Layer.succeed(KaraokePrep)(
+    KaraokePrep.of({
+      statuses: Stream.make(new Map()),
+      annotate: Effect.succeed,
+      afterDownload: () => Effect.void,
+      downloadFailed: () => Effect.void,
+      file: () => Effect.succeedNone
+    })
+  )
+}
+
+class SeparationError extends Schema.TaggedError<SeparationError>()("SeparationError", {
+  message: Schema.String
+}) {}
+
+const encodeRunnerArgs = Schema.encodeSync(RunnerArgsJson)
+
+/** `known` with each fact's song added or dropped by `has`. */
+const refreshed = <F extends { readonly videoId: string }>(
+  known: ReadonlySet<string>,
+  facts: ReadonlyArray<F>,
+  has: (fact: F) => boolean
+): ReadonlySet<string> => {
+  const next = new Set(known)
+  for (const fact of facts) {
+    if (has(fact)) next.add(fact.videoId)
+    else next.delete(fact.videoId)
+  }
+  return next
+}
+
+/**
+ * The CUDA and cuDNN libraries in `KARAOKE_CUDA_DIR`, as
+ * `scripts/install-karaoke-cuda.sh` lays them out: `nvidia/<library>/lib`.
+ */
+const cudaLibraryPath = (fs: FileSystem.FileSystem, path: Path.Path, directory: string) =>
+  fs.readDirectory(path.join(directory, "nvidia")).pipe(
+    Effect.flatMap((names) =>
+      Effect.forEach(Arr.sort(names, Order.String), (name) => {
+        const lib = path.join(directory, "nvidia", name, "lib")
+        return fs.exists(lib).pipe(
+          Effect.map((exists) => (exists ? [lib] : [])),
+          Effect.orElseSucceed(() => [])
+        )
+      })
+    ),
+    Effect.map(Arr.flatten),
+    Effect.orElseSucceed((): ReadonlyArray<string> => [])
+  )
+
+export const KaraokePrepLive = Layer.effect(KaraokePrep)(
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const path = yield* Path.Path
+    const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
+    const store = yield* AudioStore
+    const queue = yield* Queue
+
+    const dataDir = yield* Config.String("KARAOKE_DATA_DIR").pipe(Config.withDefault("./data"))
+    const directory = path.resolve(dataDir, "karaoke")
+    const modelPath = path.resolve(
+      yield* Config.String("KARAOKE_MODEL_PATH").pipe(
+        Config.withDefault(path.join(dataDir, "models", KARAOKE_MODEL.fileName))
+      )
+    )
+    const maxBytes = yield* Config.Number("KARAOKE_CACHE_MAX_BYTES").pipe(Config.withDefault(DEFAULT_MAX_BYTES))
+    const minFreeBytes = yield* Config.Number("KARAOKE_MIN_FREE_BYTES").pipe(Config.withDefault(DEFAULT_MIN_FREE_BYTES))
+    const threads = yield* Config.Int("KARAOKE_THREADS").pipe(Config.withDefault(DEFAULT_THREADS))
+    const ffmpeg = yield* Config.String("FFMPEG_PATH").pipe(Config.withDefault("ffmpeg"))
+    const deviceText = yield* Config.String("KARAOKE_DEVICE").pipe(Config.withDefault("auto"))
+    const cudaDir = yield* Config.option(Config.String("KARAOKE_CUDA_DIR"))
+
+    yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.orDie)
+    const cache = makeKaraokeCache(fs, path, directory, maxBytes)
+    // No run is going yet, so every `.part` folder is a leftover.
+    yield* cache.dropStrays
+
+    // DEVICE
+
+    const setting: DeviceSetting = yield* Option.match(parseDeviceSetting(deviceText), {
+      onSome: Effect.succeed,
+      onNone: () =>
+        Effect.as(
+          Effect.logWarning(
+            `Invalid KARAOKE_DEVICE="${deviceText}" (expected auto, cpu, cuda or cuda:<n>); using auto`
+          ),
+          "auto" as const
+        )
+    })
+    const gpus =
+      setting === "cpu"
+        ? []
+        : yield* spawner.string(ChildProcess.make("nvidia-smi", NVIDIA_SMI_ARGS)).pipe(
+            Effect.timeout(NVIDIA_SMI_TIMEOUT),
+            Effect.map(parseGpus),
+            Effect.orElseSucceed(() => [])
+          )
+    const device: Device = pickDevice(setting, gpus)
+    const libraryPath = Option.isSome(cudaDir) ? yield* cudaLibraryPath(fs, path, cudaDir.value) : []
+    const runnerEnv: Record<string, string> = {
+      // Number GPUs as nvidia-smi does, so `cuda:<n>` means the same card.
+      CUDA_DEVICE_ORDER: "PCI_BUS_ID",
+      ...(libraryPath.length > 0
+        ? {
+            LD_LIBRARY_PATH: [...libraryPath, ...(process.env.LD_LIBRARY_PATH ?? "").split(":")]
+              .filter((dir) => dir !== "")
+              .join(":")
+          }
+        : {})
+    }
+    const gpuName = device._tag === "Cuda" ? gpus.find((gpu) => gpu.index === device.deviceId)?.name : undefined
+    yield* Effect.logInfo(
+      `Vocal separation runs on ${deviceLabel(device)}${gpuName === undefined ? "" : ` (${gpuName})`}` +
+        (device._tag === "Cuda" && libraryPath.length === 0
+          ? "; KARAOKE_CUDA_DIR is not set, so CUDA libraries come from the system"
+          : "")
+    )
+
+    // STATE
+
+    const state = yield* SubscriptionRef.make<PrepState>(initialState)
+    const wake = yield* EffectQueue.sliding<void>(1)
+    const update = (f: (current: PrepState) => PrepState) => SubscriptionRef.update(state, f)
+    const signal = EffectQueue.offer(wake, undefined)
+    let modelCheckedAt = Number.NEGATIVE_INFINITY
+
+    const refreshModel = Effect.gen(function* () {
+      const current = (yield* SubscriptionRef.get(state)).model
+      if (current._tag === "Ready" || Date.now() - modelCheckedAt < MODEL_RETRY_MS) return
+      modelCheckedAt = Date.now()
+      const checked = yield* Effect.result(checkModel(fs, modelPath))
+      if (checked._tag === "Success") {
+        yield* Effect.logInfo("Vocal separation model found", checked.success)
+        yield* update((s) => ({ ...s, model: { _tag: "Ready", path: checked.success } }))
+      } else {
+        if (current._tag !== "Missing") yield* Effect.logWarning(checked.failure.message)
+        yield* update((s) => ({ ...s, model: { _tag: "Missing", message: checked.failure.message } }))
+      }
+    })
+
+    const onQueue = (videoIds: ReadonlyArray<string>) =>
+      Effect.gen(function* () {
+        const known = yield* SubscriptionRef.get(state)
+        const fresh = Arr.filter(videoIds, (videoId) => !known.queue.includes(videoId))
+        // A song that comes back to the queue may have lost its track or audio since.
+        const facts = yield* Effect.forEach(fresh, (videoId) =>
+          Effect.all({
+            videoId: Effect.succeed(videoId),
+            isReady: cache.isReady(videoId),
+            isStored: store.isStored(videoId)
+          })
+        )
+        yield* update((s) => ({
+          ...s,
+          queue: videoIds,
+          ready: refreshed(s.ready, facts, (f) => f.isReady),
+          stored: refreshed(s.stored, facts, (f) => f.isStored)
+        }))
+        yield* refreshModel
+        yield* signal
+      })
+
+    // SEPARATING
+
+    /** Waits until the box can spare the runner's memory. */
+    const roomToRun = Effect.gen(function* () {
+      let isLogged = false
+      while (true) {
+        const spare = yield* fs.readFileString("/proc/meminfo").pipe(
+          Effect.map(spareBytes),
+          Effect.orElseSucceed(() => Option.none<number>())
+        )
+        if (Option.isNone(spare) || spare.value >= minFreeBytes) return
+        if (!isLogged) {
+          yield* Effect.logInfo(
+            `Vocal separation waits for memory: ${Math.round(spare.value / 2 ** 20)} MB to spare, ${Math.round(minFreeBytes / 2 ** 20)} MB needed`
+          )
+          isLogged = true
+        }
+        yield* Effect.sleep(MEMORY_POLL)
+      }
+    })
+
+    const setProgress = (videoId: string, progress: number) =>
+      update((s) => ({ ...s, working: Option.some({ videoId, progress }) }))
+
+    /** Runs the runner in its own process at the lowest priority; answers the device it used. */
+    const runSeparation = (videoId: string, model: string, song: string) =>
+      Effect.gen(function* () {
+        const runner = fileURLToPath(new URL("./runner.ts", import.meta.url))
+        const args = encodeRunnerArgs({
+          model,
+          song,
+          outDir: cache.partFolder(videoId),
+          ffmpeg,
+          device,
+          threads,
+          maxSeconds: MAX_SECONDS
+        })
+        const handle = yield* spawner.spawn(
+          ChildProcess.make("nice", ["-n", "19", process.execPath, runner, args], { env: runnerEnv, extendEnv: true })
+        )
+        const log: Array<string> = []
+        let used = deviceLabel(device)
+        const onLine = (line: string) =>
+          Option.match(progressOf(line), {
+            onSome: (progress) => setProgress(videoId, progress),
+            onNone: () =>
+              Effect.gen(function* () {
+                if (line.startsWith("device ")) {
+                  used = line.slice("device ".length).trim()
+                } else if (line.startsWith("fallback ")) {
+                  yield* Effect.logWarning("Vocal separation fell back to the CPU", line.slice("fallback ".length))
+                } else if (line.trim() !== "") {
+                  log.push(line)
+                  if (log.length > LOG_LINES) log.shift()
+                }
+              })
+          })
+        const [, exitCode] = yield* Effect.all(
+          [
+            handle.stderr.pipe(Stream.decodeText(), Stream.splitLines, Stream.runForEach(onLine)),
+            handle.exitCode,
+            Stream.runDrain(handle.stdout)
+          ],
+          { concurrency: "unbounded" }
+        )
+        if (exitCode !== 0) {
+          return yield* new SeparationError({
+            message: `Separating the vocals failed (exit ${exitCode}): ${log.join("\n").trim().slice(-300)}`
+          })
+        }
+        return used
+      }).pipe(
+        Effect.scoped,
+        Effect.catchTag("PlatformError", (error) => Effect.fail(new SeparationError({ message: error.message }))),
+        Effect.timeoutOrElse({
+          duration: RUN_TIMEOUT,
+          orElse: () => Effect.fail(new SeparationError({ message: "Separating the vocals took too long" }))
+        })
+      )
+
+    const separate = (videoId: string, model: string) =>
+      Effect.gen(function* () {
+        const started = Date.now()
+        const song = yield* store
+          .ensure(videoId)
+          .pipe(
+            Effect.mapError((error) => new SeparationError({ message: `The song's audio is gone: ${error.message}` }))
+          )
+        yield* roomToRun
+        yield* cache.dropPart(videoId)
+        yield* fs
+          .makeDirectory(cache.partFolder(videoId), { recursive: true })
+          .pipe(Effect.mapError((error) => new SeparationError({ message: error.message })))
+        yield* setProgress(videoId, 0)
+        const used = yield* runSeparation(videoId, model, song)
+        yield* cache
+          .keep(videoId, Date.now(), used)
+          .pipe(Effect.mapError((message) => new SeparationError({ message })))
+        yield* update((s) => ({ ...s, ready: new Set([...s.ready, videoId]) }))
+        yield* Effect.logInfo(
+          `Separated the vocals in ${Math.round((Date.now() - started) / 1000)} s on ${used}`,
+          videoId
+        )
+        const { queue: queued } = yield* SubscriptionRef.get(state)
+        const evicted = yield* cache.evict(new Set(queued))
+        yield* update((s) => ({ ...s, ready: new Set(Arr.filter([...s.ready], (id) => !evicted.includes(id))) }))
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.andThen(
+            Effect.logWarning("Separating the vocals failed", videoId, error.message),
+            update((s) => ({
+              ...s,
+              failures: new Map([
+                ...s.failures,
+                [videoId, { kind: "Separation", message: error.message, at: Date.now() }]
+              ])
+            }))
+          )
+        ),
+        Effect.ensuring(
+          Effect.andThen(
+            cache.dropPart(videoId),
+            update((s) => ({ ...s, working: Option.none() }))
+          )
+        ),
+        Effect.withSpan("KaraokePrep.separate", { attributes: { videoId } })
+      )
+
+    const work = Effect.gen(function* () {
+      const current = yield* SubscriptionRef.get(state)
+      const maybeSong = nextSong(current, Date.now())
+      if (Option.isNone(maybeSong) || current.model._tag !== "Ready") {
+        yield* EffectQueue.take(wake)
+        return
+      }
+      yield* separate(maybeSong.value, current.model.path)
+    })
+
+    yield* Effect.forkScoped(Effect.forever(work))
+    // Start now, so the subscription exists before the layer finishes building.
+    yield* queue.changes.pipe(
+      Stream.runForEach((entries) => onQueue(queueVideoIds(entries))),
+      Effect.forkScoped({ startImmediately: true })
+    )
+    yield* Effect.flatMap(queue.list, (entries) => onQueue(queueVideoIds(entries)))
+
+    const toStatuses = (s: PrepState) => statusesOf(s, Date.now())
+    const statuses = SubscriptionRef.changes(state).pipe(Stream.map(toStatuses), Stream.changesWith(sameStatuses))
+
+    return KaraokePrep.of({
+      statuses,
+      annotate: (entries) =>
+        Effect.map(SubscriptionRef.get(state), (s) =>
+          withPrep(
+            entries,
+            statusesFor(
+              s,
+              Arr.map(entries, (entry) => entry.song.videoId),
+              Date.now()
+            )
+          )
+        ),
+      afterDownload: (videoId) =>
+        Effect.andThen(
+          update((s) => {
+            // A download that failed before has worked now; a failed separation stays failed.
+            const failures = new Map(s.failures)
+            if (failures.get(videoId)?.kind === "Download") failures.delete(videoId)
+            return { ...s, stored: new Set([...s.stored, videoId]), failures }
+          }),
+          signal
+        ),
+      downloadFailed: (videoId, message) =>
+        update((s) =>
+          s.queue.includes(videoId)
+            ? {
+                ...s,
+                failures: new Map([
+                  ...s.failures,
+                  [videoId, { kind: "Download", message: `Downloading failed: ${message}`, at: Date.now() }]
+                ])
+              }
+            : s
+        ),
+      file: (videoId, part) => cache.file(videoId, part)
+    })
+  })
+)

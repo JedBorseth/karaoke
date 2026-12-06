@@ -2,6 +2,12 @@ packages:
   - apps/*
   - packages/*
 
+# onnxruntime-node's install script downloads its CUDA execution provider
+# (CUDA 12) on Linux x64, for vocal separation on an NVIDIA GPU. Set
+# ONNXRUNTIME_NODE_INSTALL=skip to install without it (CI does).
+allowBuilds:
+  onnxruntime-node: true
+
 catalog:
   effect: 4.2.1
   "@effect/platform-node": 4.2.1

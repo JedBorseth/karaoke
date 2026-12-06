@@ -22,6 +22,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  # CI has no GPU: skip downloading onnxruntime-node's CUDA execution provider.
+  ONNXRUNTIME_NODE_INSTALL: skip
+
 jobs:
   check:
     name: Lint, typecheck, tests

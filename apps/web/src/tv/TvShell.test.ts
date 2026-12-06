@@ -160,6 +160,21 @@ describe("TvShell", () => {
         .loaded("queue", queueState([entry("e1", "Jed", africa)]))
         .expect(Locator.text("Getting the next song ready…"))
         .toExist()
+        // How far its backing track is, and the songs' after it.
+        .loaded(
+          "queue",
+          queueState([
+            entry("e1", "Jed", africa, { _tag: "Separating", progress: 0.4 }),
+            entry("e2", "Josh", believin, { _tag: "Queued" }),
+            entry("e3", "Ana", prayer, { _tag: "Ready" })
+          ])
+        )
+        .expect(Locator.inside(nowSinging, Locator.text("Preparing… 40%")))
+        .toExist()
+        .expect(Locator.inside(upNext, Locator.text("Preparing…")))
+        .toExist()
+        .expect(Locator.inside(upNext, Locator.text("Ready")))
+        .toExist()
     })
   )
 

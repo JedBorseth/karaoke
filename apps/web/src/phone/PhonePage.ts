@@ -12,6 +12,7 @@ import {
 import { Effect, Layer, Schema } from "effect"
 import { KeyValueStore } from "effect/persistence"
 import { AsyncResult } from "effect/reactivity"
+import { type PrepLabel, prepLabel } from "../domain/Prep.ts"
 import { sameSinger } from "../domain/Queue.ts"
 import { describeStatus, singerStatus, upNext } from "../domain/Session.ts"
 import { songByline } from "../domain/Song.ts"
@@ -213,6 +214,19 @@ const iconButton = (h: Html.H<PhonePageMessage>, label: string, text: string) =>
     )
     .children(text)
 
+const prepTone: Record<PrepLabel["tone"], string> = {
+  working: "bg-spot/15 text-spot",
+  ready: "bg-emerald-500/20 text-emerald-200",
+  off: "bg-white/10 text-white/60"
+}
+
+/** How far the song's backing track is: "Preparing… 40%". */
+const PrepBadge = (h: Html.H<PhonePageMessage>, label: PrepLabel | undefined) =>
+  label !== undefined &&
+  h.span
+    .class("mt-1 inline-block rounded-full px-3 py-0.5 text-xs font-semibold whitespace-nowrap", prepTone[label.tone])
+    .children(label.text)
+
 const QueueRow = (
   h: Html.H<PhonePageMessage>,
   entry: QueueEntry,
@@ -230,7 +244,8 @@ const QueueRow = (
         .class("min-w-0 flex-1")
         .children(
           h.p.class("truncate font-semibold").children(mine ? `${entry.singer} (you)` : entry.singer),
-          h.p.class("truncate text-sm text-white/60").children(`${entry.song.title} · ${songByline(entry.song)}`)
+          h.p.class("truncate text-sm text-white/60").children(`${entry.song.title} · ${songByline(entry.song)}`),
+          PrepBadge(h, prepLabel(entry.prep))
         ),
       iconButton(h, `Move ${entry.singer}'s ${entry.song.title} up`, "↑")
         .disabled(busy || index === 0)

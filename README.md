@@ -109,6 +109,9 @@ apps/server/      @karaoke/server: Effect services (Catalog, Queue, Session), HT
   src/lyrics/     Synced lyrics: LRC parser, LRCLIB lookup and SQLite cache
   src/session/    Karaoke session: the pure state machine (model.ts) and the
                   service that runs it against the queue (Session.ts)
+  src/karaoke/    Vocal separation: HT-Demucs (ONNX) on the GPU or CPU in a child
+                  process (runner.ts), STFT, chunk blending, the track cache,
+                  per-song prep status and GET /karaoke/:videoId/*.m4a
 apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
                   src/phone/ phone remote, src/tv/ TV view and /tv/mics setup
                   (each its own lazy chunk), src/tv/visuals/ the TV's cover-colored
@@ -132,27 +135,29 @@ commit. Bump them together.
 
 ## Endpoints
 
-| Method | Path                       | Description                                                              |
-| ------ | -------------------------- | ------------------------------------------------------------------------ |
-| GET    | `/health`                  | Health check                                                             |
-| GET    | `/songs`                   | Search catalog songs (`?search=`)                                        |
-| GET    | `/songs/suggestions`       | Type-ahead search suggestions (`?q=`)                                    |
-| GET    | `/songs/:id`               | Get a song by YouTube video ID                                           |
-| GET    | `/queue`                   | Current singer queue                                                     |
-| GET    | `/queue/events`            | Queue and session as server-sent events (on connect and on every change) |
-| POST   | `/queue`                   | Queue a singer + song                                                    |
-| POST   | `/queue/next`              | Pop the next singer                                                      |
-| DELETE | `/queue/:id`               | Remove a queue entry                                                     |
-| POST   | `/queue/:id/move`          | Reorder: move an entry before another (`{ before }`, null = last)        |
-| GET    | `/session`                 | Who's on stage: idle, count-in, singing or results                       |
-| POST   | `/session/pause`           | Host: pause the song (`/session/resume` to go on)                        |
-| POST   | `/session/skip`            | Host: end this turn and call the next singer                             |
-| POST   | `/session/restart`         | Host: count the singer in again from the top                             |
-| POST   | `/session/player`          | TV: report the song started, its position, ended or failed               |
-| GET    | `/lyrics`                  | Synced lyrics (`?title=&artist=&durationSeconds=`)                       |
-| GET    | `/lyrics/:videoId`         | Synced lyrics for a catalog song by YouTube video ID                     |
-| GET    | `/audio/:videoId`          | A song's audio (AAC in MP4), with byte ranges                            |
-| GET    | `/audio/:videoId/loudness` | A song's EBU R128 loudness and playback gain (`Loudness`)                |
+| Method | Path                                 | Description                                                              |
+| ------ | ------------------------------------ | ------------------------------------------------------------------------ |
+| GET    | `/health`                            | Health check                                                             |
+| GET    | `/songs`                             | Search catalog songs (`?search=`)                                        |
+| GET    | `/songs/suggestions`                 | Type-ahead search suggestions (`?q=`)                                    |
+| GET    | `/songs/:id`                         | Get a song by YouTube video ID                                           |
+| GET    | `/queue`                             | Current singer queue                                                     |
+| GET    | `/queue/events`                      | Queue and session as server-sent events (on connect and on every change) |
+| POST   | `/queue`                             | Queue a singer + song                                                    |
+| POST   | `/queue/next`                        | Pop the next singer                                                      |
+| DELETE | `/queue/:id`                         | Remove a queue entry                                                     |
+| POST   | `/queue/:id/move`                    | Reorder: move an entry before another (`{ before }`, null = last)        |
+| GET    | `/session`                           | Who's on stage: idle, count-in, singing or results                       |
+| POST   | `/session/pause`                     | Host: pause the song (`/session/resume` to go on)                        |
+| POST   | `/session/skip`                      | Host: end this turn and call the next singer                             |
+| POST   | `/session/restart`                   | Host: count the singer in again from the top                             |
+| POST   | `/session/player`                    | TV: report the song started, its position, ended or failed               |
+| GET    | `/lyrics`                            | Synced lyrics (`?title=&artist=&durationSeconds=`)                       |
+| GET    | `/lyrics/:videoId`                   | Synced lyrics for a catalog song by YouTube video ID                     |
+| GET    | `/audio/:videoId`                    | A song's audio (AAC in MP4), with byte ranges                            |
+| GET    | `/audio/:videoId/loudness`           | A song's EBU R128 loudness and playback gain (`Loudness`)                |
+| GET    | `/karaoke/:videoId/instrumental.m4a` | A queued song without its vocals, with byte ranges (404 until ready)     |
+| GET    | `/karaoke/:videoId/vocals.m4a`       | The song's vocals alone, with byte ranges (404 until ready)              |
 
 `/audio/:videoId` is a plain router route, not part of the `HttpApi` contract
 (so it isn't in `/openapi.json`): it streams raw bytes and answers 206/416 for
@@ -213,20 +218,73 @@ token server is unauthenticated, so keep it that way.
 
 ### Environment
 
-| Variable                | Default              | Meaning                                                                                                        |
-| ----------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `PORT`                  | `3000`               | HTTP port                                                                                                      |
-| `KARAOKE_CATALOG`       | `youtube`            | Catalog backend: `youtube` (YouTube Music) or `memory` (offline seed)                                          |
-| `YTDLP_PATH`            | `yt-dlp`             | yt-dlp executable                                                                                              |
-| `YTDLP_JS_RUNTIME`      | `node`               | JS runtime yt-dlp uses for YouTube's challenges (`--js-runtimes`)                                              |
-| `FFMPEG_PATH`           | `ffmpeg`             | ffmpeg executable used for EBU R128 loudness measurement                                                       |
-| `KARAOKE_DATA_DIR`      | `./data`             | Server data; audio in `<data>/audio`, queue in `<data>/karaoke.sqlite`, lyrics cache in `<data>/lyrics.sqlite` |
-| `AUDIO_CACHE_MAX_BYTES` | 1 GiB                | Audio cache size; least recently used songs go first, queued songs never                                       |
-| `LRCLIB_URL`            | `https://lrclib.net` | LRCLIB base URL for synced lyrics lookup                                                                       |
+| Variable                  | Default                                 | Meaning                                                                                                                                            |
+| ------------------------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                    | `3000`                                  | HTTP port                                                                                                                                          |
+| `KARAOKE_CATALOG`         | `youtube`                               | Catalog backend: `youtube` (YouTube Music) or `memory` (offline seed)                                                                              |
+| `YTDLP_PATH`              | `yt-dlp`                                | yt-dlp executable                                                                                                                                  |
+| `YTDLP_JS_RUNTIME`        | `node`                                  | JS runtime yt-dlp uses for YouTube's challenges (`--js-runtimes`)                                                                                  |
+| `FFMPEG_PATH`             | `ffmpeg`                                | ffmpeg executable, for EBU R128 loudness measurement and for decoding and encoding karaoke tracks                                                  |
+| `KARAOKE_DATA_DIR`        | `./data`                                | Server data; audio in `<data>/audio`, queue in `<data>/karaoke.sqlite`, lyrics cache in `<data>/lyrics.sqlite`, karaoke tracks in `<data>/karaoke` |
+| `AUDIO_CACHE_MAX_BYTES`   | 1 GiB                                   | Audio cache size; least recently used songs go first, queued songs never                                                                           |
+| `KARAOKE_MODEL_PATH`      | `<data>/models/htdemucs-ft-vocals.onnx` | The vocal separation model ([Vocal separation](#vocal-separation))                                                                                 |
+| `KARAOKE_DEVICE`          | `auto`                                  | Where separation runs: `auto` (the GPU with the most memory, if 4 GB or more), `cpu`, `cuda` or `cuda:<n>` (as `nvidia-smi` numbers them)          |
+| `KARAOKE_CUDA_DIR`        | unset                                   | CUDA libraries from `scripts/install-karaoke-cuda.sh`; unset, the system's are used                                                                |
+| `KARAOKE_CACHE_MAX_BYTES` | 2 GiB                                   | Karaoke track cache size; least recently used go first, queued songs never                                                                         |
+| `KARAOKE_MIN_FREE_BYTES`  | 3 GiB                                   | Memory the box must have free (available plus half the free swap) before a separation starts                                                       |
+| `KARAOKE_THREADS`         | `4`                                     | CPU threads for the model when it runs on the CPU                                                                                                  |
+| `LRCLIB_URL`              | `https://lrclib.net`                    | LRCLIB base URL for synced lyrics lookup                                                                                                           |
 
 Every song in the queue is downloaded ahead of its turn (two at a time,
 front of the queue first). Prefetching runs yt-dlp at most 400 times a day
 and pauses for 15 minutes after three failures in a row.
+
+### Vocal separation
+
+Once a queued song is downloaded, the server takes its vocals out with
+HT-Demucs (the fine-tuned vocals model, as ONNX), one song at a time, front
+of the queue first, and keeps an instrumental backing track and the vocals
+in `<data>/karaoke/<videoId>/`. Each queue entry on `GET /queue` and
+`GET /queue/events` carries its song's `prep` status: `Downloading`,
+`Queued`, `Separating` (with `progress` from 0 to 1), `Ready`, `Failed` or
+`Unavailable` (no model; the song plays with its vocals). The phone and the
+TV show it as "Preparing… 40%". A singer's turn waits until their song is
+`Ready`, or will never be (`Failed`, `Unavailable`: it plays with its
+original vocals); the TV falls back to the original audio if the backing
+track can't be fetched.
+
+Separation runs in a child process at the lowest CPU priority, on an NVIDIA
+GPU through ONNX Runtime's CUDA execution provider when there is one, else
+on the CPU. A GPU that can't run it (missing libraries, too little memory)
+falls back to the CPU by itself. A four-minute song takes about 45 s on a
+GPU (P104-100, 8 GB; the model needs about 3.2 GB of GPU memory) and about
+2 min 40 s on 4 CPU threads (Xeon E5-2660 v3), peaking at 1.5 GB and 3 GB
+of main memory.
+
+1. **Export the model** (once; PyTorch is only needed for this):
+
+   ```sh
+   KARAOKE_EXPORT_WORK_DIR=/path/to/scratch KARAOKE_MODEL_DIR=<data>/models \
+     scripts/export-karaoke-model.sh
+   ```
+
+   See [scripts/karaoke/README.md](scripts/karaoke/README.md). Without the
+   model the server still runs; every song reads `Unavailable`.
+
+2. **GPU (optional)**: needs an NVIDIA driver for CUDA 12 (525 or newer).
+   `pnpm install` downloads onnxruntime-node's CUDA execution provider on
+   Linux x64 (set `ONNXRUNTIME_NODE_INSTALL=skip` to leave it out, as CI
+   does). Install the CUDA 12 runtime and cuDNN 9 libraries it loads,
+   user-level, as NVIDIA's pip wheels:
+
+   ```sh
+   scripts/install-karaoke-cuda.sh /path/to/cuda-libs   # about 2.5 GB, needs uv
+   KARAOKE_CUDA_DIR=/path/to/cuda-libs pnpm start
+   ```
+
+   The server logs the device it picked (`Vocal separation runs on cuda:1
+   (…)`) and the device that made each track. Set `KARAOKE_DEVICE=cpu` to
+   keep the GPU free.
 
 ## Contributing
 
