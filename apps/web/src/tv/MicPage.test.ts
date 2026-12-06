@@ -6,7 +6,13 @@ import { Effect, Layer } from "effect"
 import { KeyValueStore } from "effect/persistence"
 import { classifyLatency } from "../audio/latency.ts"
 import { type AudioLatencyInfo, type LoopbackTestResult, type MicDevice, MicInput } from "../audio/MicInput.ts"
-import { defaultMicSettings, micSettingsKey, parseMicSettings } from "../audio/MicSettings.ts"
+import {
+  defaultMicSettings,
+  micMonitoringKey,
+  micSettingsKey,
+  parseMicMonitoring,
+  parseMicSettings
+} from "../audio/MicSettings.ts"
 import { AnimateMicMeter } from "./AnimateMicMeter.ts"
 import {
   ApplyMicSettings,
@@ -261,6 +267,14 @@ describe("MicPage (HtmlPlay with persistence)", () => {
         const persisted = parseMicSettings(raw)
         assert.strictEqual(persisted.mic1DeviceId, "dev-scarlett")
         assert.strictEqual(persisted.reverbAmount, 0.4)
+        assert.isTrue(parseMicMonitoring(yield* store.get(micMonitoringKey)))
+
+        // Turning monitoring back off updates the shared monitoring preference for /tv.
+        yield* play.click(HtmlLocator.role("switch", { name: "Live monitoring" }))
+        yield* play
+          .expect(HtmlLocator.role("switch", { name: "Live monitoring" }))
+          .toHaveAttribute("aria-checked", "false")
+        assert.isFalse(parseMicMonitoring(yield* store.get(micMonitoringKey)))
       })
     )
   })

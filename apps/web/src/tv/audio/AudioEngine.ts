@@ -3,6 +3,7 @@ import { Context, Data, Effect, Fiber, FiberHandle, Layer, Option, PubSub, Schem
 import { HttpClient, type HttpClientError, HttpClientResponse } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { AudioOutput } from "../../audio/AudioOutput.ts"
+import { MicInput } from "../../audio/MicInput.ts"
 import {
   clampAvOffset,
   type EngineStatus,
@@ -119,6 +120,24 @@ export const AudioOutputFromEngine = Layer.unwrap(
         onNone: () => AudioOutput.layerStandalone,
         onSome: ({ context, master }) => AudioOutput.layerFrom(context, master)
       })
+    )
+  )
+)
+
+/**
+ * Live `MicInput` wired onto the TV's `AudioEngine` through
+ * `AudioOutputFromEngine`: vocals feed the engine's `master` bus alongside
+ * (not through) the `music` bus's loudness gain, sharing one `AudioContext`
+ * and exposing post-HPF, pre-reverb pitch tap nodes. Where the engine has no
+ * Web Audio graph and `AudioContext` is absent (headless Node tests), it falls
+ * back to `MicInput.layerUnavailable`.
+ */
+export const MicInputFromEngine: Layer.Layer<MicInput, never, AudioEngine> = Layer.unwrap(
+  AudioEngine.use((engine) =>
+    Effect.succeed(
+      Option.isNone(engine.graph) && typeof AudioContext === "undefined"
+        ? MicInput.layerUnavailable
+        : MicInput.layerBrowser.pipe(Layer.provide(AudioOutputFromEngine))
     )
   )
 )

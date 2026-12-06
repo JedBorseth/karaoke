@@ -119,4 +119,23 @@ it.layer(AppTest("/tv?join=192.168.1.20:3000"), { buildPerTest: true })("App on 
       yield* play.expect(Locator.inside(lyrics, Locator.text("No synced lyrics for this song"))).toExist()
     })
   )
+
+  it.effect("shares mic settings edited on /tv when navigating to /tv/mics", () =>
+    Effect.gen(function* () {
+      const play = yield* HtmlPlay.make(App, appProps("http://localhost:3000"))
+      yield* play.click(HtmlLocator.role("button", { name: "Mics (M)" }))
+      yield* play.change(HtmlLocator.role("slider", { name: "Mic 1 volume" }), "130")
+      yield* play.change(HtmlLocator.role("slider", { name: "Reverb amount" }), "55")
+      yield* play
+        .expect(HtmlLocator.role("link", { name: "Device setup & latency test" }))
+        .toHaveAttribute("href", AppRoute.TvMics.href())
+
+      // Navigate from /tv to /tv/mics: the updated settings carry over.
+      const router = yield* Router.Router
+      yield* router.push(AppRoute.TvMics())
+      yield* play.expect(HtmlLocator.role("heading", { name: "Mic monitoring & latency test" })).toExist()
+      yield* play.expect(HtmlLocator.role("slider", { name: "Mic 1 volume" })).toHaveValue("130")
+      yield* play.expect(HtmlLocator.role("slider", { name: "Reverb amount" })).toHaveValue("55")
+    })
+  )
 })

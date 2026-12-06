@@ -11,6 +11,7 @@ import {
   type MicId,
   MicSettings,
   micSettingsKey,
+  persistMicMonitoring,
   serializeMicSettings
 } from "../audio/MicSettings.ts"
 import { AppRoute } from "../routes.ts"
@@ -85,16 +86,32 @@ export class ApplyMicSettings extends Command.Service<ApplyMicSettings>()("tv/Ap
   mode: "switch"
 }) {
   static readonly layer = this.toLayer(
-    MicInput.useSync(
-      (micInput) =>
-        ({ settings, monitoring }) =>
-          micInput.applySettings(settings, monitoring).pipe(
-            Effect.match({
-              onSuccess: (audioInfo) => MicPageMessage.SucceededApplyMicSettings({ audioInfo }),
-              onFailure: (error) => MicPageMessage.FailedApplyMicSettings({ reason: error.message })
-            })
-          )
-    )
+    Effect.gen(function* () {
+      const micInput = yield* MicInput
+      const store = yield* KeyValueStore.KeyValueStore
+      // Only update the shared monitoring preference when monitoring was toggled on
+      // (or back off after being enabled here), so "Detect microphones" doesn't
+      // overwrite a saved ON preference for /tv.
+      let enabledThisVisit = false
+      return ({ settings, monitoring }) =>
+        micInput.applySettings(settings, monitoring).pipe(
+          Effect.tap(() => {
+            if (monitoring) {
+              enabledThisVisit = true
+              return persistMicMonitoring(true).pipe(Effect.provideService(KeyValueStore.KeyValueStore, store))
+            }
+            if (enabledThisVisit) {
+              enabledThisVisit = false
+              return persistMicMonitoring(false).pipe(Effect.provideService(KeyValueStore.KeyValueStore, store))
+            }
+            return Effect.void
+          }),
+          Effect.match({
+            onSuccess: (audioInfo) => MicPageMessage.SucceededApplyMicSettings({ audioInfo }),
+            onFailure: (error) => MicPageMessage.FailedApplyMicSettings({ reason: error.message })
+          })
+        )
+    })
   )
 }
 
@@ -618,15 +635,20 @@ export const MicPageNoDeps = MicPageDef.make({
   view: micPageView
 })
 
+const micInputStandalone: Layer.Layer<MicInput> = Layer.suspend(() =>
+  typeof AudioContext === "undefined"
+    ? MicInput.layerUnavailable
+    : MicInput.layerBrowser.pipe(Layer.provide(AudioOutput.layerStandalone))
+)
+
 /**
- * Standalone `/tv/mics` page providing its own scoped `AudioOutput` until
- * issue #8's shared `AudioEngine` supplies the TV `AudioContext` and master bus.
+ * Standalone `/tv/mics` setup & latency test page with its own scoped
+ * `AudioOutput`, sharing persisted mic settings with `/tv`.
  */
 export const MicPage = MicPageNoDeps.pipe(
   Component.provide(
     Layer.mergeAll(DetectMicDevices.layer, ApplyMicSettings.layer, RunLatencyTest.layer).pipe(
-      Layer.provideMerge(MicInput.layerBrowser),
-      Layer.provide(AudioOutput.layerStandalone),
+      Layer.provideMerge(micInputStandalone),
       Layer.merge(SaveMicSettings.layer)
     )
   )

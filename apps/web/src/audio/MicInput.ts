@@ -692,6 +692,25 @@ export class MicInput extends Context.Service<
     })
   )
 
+  /** Stub for environments with no Web Audio API (e.g. headless Node tests or very old browsers). */
+  static readonly layerUnavailable = Layer.succeed(
+    MicInput,
+    MicInput.of({
+      listDevices: () => Effect.fail(new MicError({ message: "Microphone audio is unavailable in this browser." })),
+      applySettings: () => Effect.fail(new MicError({ message: "Microphone audio is unavailable in this browser." })),
+      stopInputs: Effect.void,
+      readLevel: () => silentMeterReading,
+      getPitchTap: () => null,
+      getAudioInfo: () => ({
+        baseLatencyMs: null,
+        outputLatencyMs: null,
+        sampleRate: 0,
+        contextState: "unavailable"
+      }),
+      runLatencyTest: () => Effect.fail(new MicError({ message: "Microphone audio is unavailable in this browser." }))
+    })
+  )
+
   /** Pure test double for headless Vitest suites in Node (no Web Audio / DOM required). */
   static readonly layerTest = (options?: {
     readonly devices?: ReadonlyArray<MicDevice>

@@ -4,13 +4,19 @@ import { KeyValueStore } from "effect/persistence"
 import {
   clampMicSettings,
   defaultMicSettings,
+  loadMicMonitoringFromLocalStorage,
   loadMicSettingsFromLocalStorage,
   type MicSettings,
+  micMonitoringKey,
   micSettingsKey,
+  parseMicMonitoring,
   parseMicSettings,
+  persistMicMonitoring,
   persistMicSettings,
+  saveMicMonitoringToLocalStorage,
   saveMicSettingsToLocalStorage,
   serializeMicSettings,
+  storedMicMonitoring,
   storedMicSettings
 } from "./MicSettings.ts"
 
@@ -96,6 +102,39 @@ describe("MicSettings", () => {
       }
       yield* persistMicSettings(updated)
       assert.deepStrictEqual(yield* storedMicSettings, updated)
+    }).pipe(Effect.provide(KeyValueStore.layerMemory))
+  )
+
+  it("persists monitoring enabled state safely and defaults to false", () => {
+    assert.isFalse(parseMicMonitoring(null))
+    assert.isFalse(parseMicMonitoring(undefined))
+    assert.isFalse(parseMicMonitoring("off"))
+    assert.isFalse(parseMicMonitoring("anything"))
+    assert.isTrue(parseMicMonitoring("on"))
+
+    const map = new Map<string, string>()
+    const fakeStorage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v)
+      }
+    }
+
+    assert.isFalse(loadMicMonitoringFromLocalStorage(fakeStorage))
+    assert.isTrue(saveMicMonitoringToLocalStorage(true, fakeStorage))
+    assert.strictEqual(map.get(micMonitoringKey), "on")
+    assert.isTrue(loadMicMonitoringFromLocalStorage(fakeStorage))
+    assert.isTrue(saveMicMonitoringToLocalStorage(false, fakeStorage))
+    assert.isFalse(loadMicMonitoringFromLocalStorage(fakeStorage))
+  })
+
+  it.effect("persists and reloads monitoring state through Effect KeyValueStore", () =>
+    Effect.gen(function* () {
+      assert.isFalse(yield* storedMicMonitoring)
+      yield* persistMicMonitoring(true)
+      assert.isTrue(yield* storedMicMonitoring)
+      yield* persistMicMonitoring(false)
+      assert.isFalse(yield* storedMicMonitoring)
     }).pipe(Effect.provide(KeyValueStore.layerMemory))
   )
 })
