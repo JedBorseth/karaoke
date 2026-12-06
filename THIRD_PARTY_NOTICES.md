@@ -13,6 +13,9 @@ from them say so in a header comment.
   serve-while-downloading, prefetching and byte-range serving) and their tests.
 - `apps/server/src/analysis/` (EBU R128 loudness parsing, gain calculation and
   ffmpeg measurement) and its tests.
+- `packages/dsp/` (YIN pitch tracking, room-level mic gating, karaoke scoring
+  with automatic lag fitting, and stage note lanes and lyric timing) and their
+  tests.
 
 ```
 MIT License
