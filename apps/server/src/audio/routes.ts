@@ -2,6 +2,7 @@
 
 import { Effect, Option, Stream } from "effect"
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http"
+import { Loudness } from "../analysis/loudness.ts"
 import { isVideoId } from "./audio.ts"
 import { AudioStore, type SongSource } from "./audioStore.ts"
 
@@ -10,11 +11,15 @@ import { AudioStore, type SongSource } from "./audioStore.ts"
  * with byte ranges so the browser can seek. It plays while it downloads,
  * then straight from disk.
  *
- * This is a plain `HttpRouter` route, not part of the `HttpApi` contract:
- * it answers with raw bytes, 206 partial content or 416 depending on the
- * Range header, and streams from a download still in progress. HttpApi's
- * schema-typed responses don't model any of that, and clients use it as a
- * URL for an <audio> element, not through the typed client.
+ * `GET /audio/:videoId/loudness`: the song's EBU R128 integrated loudness,
+ * true peak and playback gain (`@karaoke/api` `Loudness`), measured once with
+ * ffmpeg and cached next to the audio file.
+ *
+ * These are plain `HttpRouter` routes, not part of the `HttpApi` contract:
+ * `/audio/:videoId` answers with raw bytes, 206 partial content or 416
+ * depending on the Range header, and streams from a download still in
+ * progress. HttpApi's schema-typed responses don't model any of that, and
+ * clients use it as a URL for an <audio> element, not through the typed client.
  */
 
 /** A song's audio never changes, so browsers may keep it for good. */
@@ -93,10 +98,34 @@ const serveSong = (store: AudioStore["Service"]) =>
     })
   })
 
-/** `GET /audio/:videoId`. Needs `AudioStore`. */
+const serveLoudness = (store: AudioStore["Service"], loudness: Loudness["Service"]) =>
+  Effect.gen(function* () {
+    const params = yield* HttpRouter.params
+    const videoId = params.videoId ?? ""
+    if (!isVideoId(videoId)) {
+      return HttpServerResponse.text("Not a video id", { status: 400 })
+    }
+    const ensured = yield* store.ensure(videoId).pipe(
+      Effect.tapError((error) => Effect.logWarning("Audio unavailable", videoId, error.message)),
+      Effect.result
+    )
+    if (ensured._tag === "Failure") return unavailable(ensured.failure.message)
+    const measured = yield* loudness.measure(ensured.success).pipe(
+      Effect.tapError((error) => Effect.logWarning("Loudness unavailable", videoId, error.message)),
+      Effect.result
+    )
+    if (measured._tag === "Failure") {
+      return HttpServerResponse.text(`Loudness unavailable: ${measured.failure.message}`, { status: 502 })
+    }
+    return HttpServerResponse.jsonUnsafe(measured.success, { headers: { "cache-control": CACHE_CONTROL } })
+  })
+
+/** `GET /audio/:videoId` and `GET /audio/:videoId/loudness`. Needs `AudioStore` and `Loudness`. */
 export const AudioRoutes = HttpRouter.use((router) =>
   Effect.gen(function* () {
     const store = yield* AudioStore
+    const loudness = yield* Loudness
     yield* router.add("GET", "/audio/:videoId", serveSong(store))
+    yield* router.add("GET", "/audio/:videoId/loudness", serveLoudness(store, loudness))
   })
 )

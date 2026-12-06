@@ -3,9 +3,11 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NodeHttpServer } from "@effect/platform-node"
 import { assert, describe, it, layer } from "@effect/vitest"
-import { Effect, Layer, Option } from "effect"
+import { Loudness as LoudnessSchema } from "@karaoke/api"
+import { Effect, Layer, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpRouter } from "effect/http"
 import { afterAll } from "vitest"
+import { Loudness, LoudnessError } from "../src/analysis/loudness.ts"
 import { AudioUnavailableError } from "../src/audio/audio.ts"
 import { AudioStore, type SongSource } from "../src/audio/audioStore.ts"
 import { AudioRoutes, requestedBytes } from "../src/audio/routes.ts"
@@ -65,15 +67,34 @@ const FakeStore = Layer.succeed(AudioStore)(
           return Effect.fail(new AudioUnavailableError({ videoId, message: "yt-dlp is not installed" }))
       }
     },
-    ensure: () => Effect.void,
+    ensure: (videoId) => {
+      switch (videoId) {
+        case "storedSong1":
+          return Effect.succeed(storedPath)
+        case "unreadable1":
+          return Effect.succeed("/tmp/unreadable.m4a")
+        default:
+          return Effect.fail(new AudioUnavailableError({ videoId, message: "yt-dlp is not installed" }))
+      }
+    },
     isStored: () => Effect.succeed(false),
     markPlayed: () => Effect.void,
     protect: () => Effect.void
   })
 )
 
+const FakeLoudness = Layer.succeed(Loudness)(
+  Loudness.of({
+    measure: (file) =>
+      file === storedPath
+        ? Effect.succeed({ integratedLufs: -17.4, truePeakDbtp: -2.3, gainDb: 1.3 })
+        : Effect.fail(new LoudnessError({ message: "ffmpeg is not installed" }))
+  })
+)
+
 const ServerLayer = HttpRouter.serve(AudioRoutes, { disableLogger: true }).pipe(
   Layer.provide(FakeStore),
+  Layer.provide(FakeLoudness),
   Layer.provideMerge(NodeHttpServer.layerTest)
 )
 
@@ -138,6 +159,44 @@ layer(ServerLayer)("GET /audio/:videoId", (it) => {
       const response = yield* get("/audio/missingSong")
       assert.strictEqual(response.status, 502)
       assert.include(new TextDecoder().decode(response.body), "yt-dlp is not installed")
+    })
+  )
+})
+
+layer(ServerLayer)("GET /audio/:videoId/loudness", (it) => {
+  it.effect("returns the measured loudness as JSON, cached immutably", () =>
+    Effect.gen(function* () {
+      const response = yield* get("/audio/storedSong1/loudness")
+      assert.strictEqual(response.status, 200)
+      assert.include(response.headers["content-type"] ?? "", "application/json")
+      assert.include(response.headers["cache-control"] ?? "", "immutable")
+      const decoded = Schema.decodeUnknownSync(Schema.fromJsonString(LoudnessSchema))(
+        new TextDecoder().decode(response.body)
+      )
+      assert.deepStrictEqual(decoded, { integratedLufs: -17.4, truePeakDbtp: -2.3, gainDb: 1.3 })
+    })
+  )
+
+  it.effect("rejects ids that aren't YouTube video ids", () =>
+    Effect.gen(function* () {
+      const response = yield* get("/audio/bad/loudness")
+      assert.strictEqual(response.status, 400)
+    })
+  )
+
+  it.effect("answers 502 when the audio cannot be downloaded", () =>
+    Effect.gen(function* () {
+      const response = yield* get("/audio/missingSong/loudness")
+      assert.strictEqual(response.status, 502)
+      assert.include(new TextDecoder().decode(response.body), "yt-dlp is not installed")
+    })
+  )
+
+  it.effect("answers 502 when ffmpeg cannot measure the file", () =>
+    Effect.gen(function* () {
+      const response = yield* get("/audio/unreadable1/loudness")
+      assert.strictEqual(response.status, 502)
+      assert.include(new TextDecoder().decode(response.body), "ffmpeg is not installed")
     })
   )
 })

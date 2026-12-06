@@ -171,7 +171,9 @@ export const PrefetcherLive = Layer.effect(Prefetcher)(
         const needsYtDlp = !(yield* audioSource.isResolved(job.videoId))
         if (needsYtDlp && !(yield* spendRun)) return
         const exit = yield* Effect.exit(
-          job.kind === "Download" ? store.ensure(job.videoId) : Effect.asVoid(audioSource.resolve(job.videoId))
+          job.kind === "Download"
+            ? Effect.asVoid(store.ensure(job.videoId))
+            : Effect.asVoid(audioSource.resolve(job.videoId))
         )
         if (needsYtDlp) yield* noteResult(Exit.isSuccess(exit))
         if (Exit.isSuccess(exit)) {

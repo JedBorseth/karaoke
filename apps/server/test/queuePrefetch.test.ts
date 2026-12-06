@@ -41,7 +41,7 @@ describe("QueuePrefetchLive", () => {
         Layer.succeed(AudioStore)(
           AudioStore.of({
             open: () => Effect.die("unused"),
-            ensure: () => Effect.void,
+            ensure: () => Effect.succeed(""),
             isStored: () => Effect.succeed(false),
             markPlayed: () => Effect.void,
             protect: (_owner, ids) => Effect.sync(() => void protectedIds.push(ids))

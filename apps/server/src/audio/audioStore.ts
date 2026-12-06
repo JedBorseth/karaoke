@@ -5,6 +5,7 @@ import {
   Cache,
   Config,
   Context,
+  Deferred,
   Duration,
   Effect,
   Exit,
@@ -39,8 +40,8 @@ export class AudioStore extends Context.Service<
   {
     /** The song for a player: on disk, or arriving now. Starts the download if needed. */
     readonly open: (videoId: string) => Effect.Effect<SongSource, AudioUnavailableError>
-    /** Wait until the whole song is on disk, downloading it if needed. */
-    readonly ensure: (videoId: string) => Effect.Effect<void, AudioUnavailableError>
+    /** Wait until the whole song is on disk, downloading it if needed, and return its path. */
+    readonly ensure: (videoId: string) => Effect.Effect<string, AudioUnavailableError>
     readonly isStored: (videoId: string) => Effect.Effect<boolean>
     /** Count a play, so favorites stay cached longest. */
     readonly markPlayed: (videoId: string) => Effect.Effect<void>
@@ -156,6 +157,7 @@ export const AudioStoreLive = Layer.effect(AudioStore)(
     let protectedIds: ReadonlySet<string> = new Set()
     const protectedByOwner = new Map<string, ReadonlyArray<string>>()
     const active = new Map<string, SongDownload>()
+    const settling = new Map<string, Deferred.Deferred<boolean>>()
 
     const songPath = (videoId: string) => path.join(directory, videoId + EXTENSION)
 
@@ -208,16 +210,18 @@ export const AudioStoreLive = Layer.effect(AudioStore)(
     }).pipe(Effect.ignore)
 
     /** Write the finished download to disk, or forget it if it failed. */
-    const settle = (videoId: string, download: SongDownload): Effect.Effect<void> =>
+    const settle = (videoId: string, download: SongDownload): Effect.Effect<boolean> =>
       Effect.gen(function* () {
         const isComplete = yield* Effect.promise(() => download.finished)
+        let saved = false
         if (isComplete) {
           const temporary = `${songPath(videoId)}.part`
-          yield* pipe(
+          saved = yield* pipe(
             fs.writeFile(temporary, download.buffer),
             Effect.andThen(fs.rename(temporary, songPath(videoId))),
+            Effect.as(true),
             Effect.tapError((error) => Effect.logWarning("Saving a song failed", videoId, error.message)),
-            Effect.ignore
+            Effect.orElseSucceed(() => false)
           )
         } else {
           yield* Effect.logWarning("A song download stopped early", videoId)
@@ -225,6 +229,7 @@ export const AudioStoreLive = Layer.effect(AudioStore)(
         active.delete(videoId)
         yield* Cache.invalidate(starting, videoId)
         yield* evict
+        return saved
       })
 
     const start = (videoId: string): Effect.Effect<SongDownload, AudioUnavailableError> =>
@@ -239,9 +244,16 @@ export const AudioStoreLive = Layer.effect(AudioStore)(
           )
         )
         const download = new SongDownload(size)
+        const settled = yield* Deferred.make<boolean>()
         active.set(videoId, download)
+        settling.set(videoId, settled)
         void pump(body, download)
-        yield* Effect.forkDetach(settle(videoId, download))
+        yield* Effect.forkDetach(
+          settle(videoId, download).pipe(
+            Effect.tap((saved) => Deferred.succeed(settled, saved)),
+            Effect.ensuring(Effect.sync(() => settling.delete(videoId)))
+          )
+        )
         return download
       }).pipe(
         // A player that hangs up must not strand a half-started download.
@@ -266,23 +278,22 @@ export const AudioStoreLive = Layer.effect(AudioStore)(
           : Effect.succeed({ _tag: "Downloading", download: maybeActive })
       })
 
-    const ensure = (videoId: string) =>
-      Effect.flatMap(open(videoId), (source) =>
-        source._tag === "Stored"
-          ? Effect.void
-          : Effect.flatMap(
-              Effect.promise(() => source.download.finished),
-              (isComplete) =>
-                isComplete
-                  ? Effect.void
-                  : Effect.fail(
-                      new AudioUnavailableError({
-                        videoId,
-                        message: "The download stopped early"
-                      })
-                    )
-            )
-      )
+    const ensure = (videoId: string): Effect.Effect<string, AudioUnavailableError> =>
+      Effect.flatMap(open(videoId), (source) => {
+        if (source._tag === "Stored") return Effect.succeed(source.path)
+        const done = settling.get(videoId)
+        const wait = done !== undefined ? Deferred.await(done) : Effect.promise(() => source.download.finished)
+        return Effect.flatMap(wait, (isSaved) =>
+          isSaved
+            ? Effect.succeed(songPath(videoId))
+            : Effect.fail(
+                new AudioUnavailableError({
+                  videoId,
+                  message: "The download stopped early"
+                })
+              )
+        )
+      })
 
     return AudioStore.of({
       open,

@@ -47,6 +47,8 @@ expect GET /openapi.json 200
 expect GET /docs 200
 expect GET /audio/bad 400
 expect GET /audio/dQw4w9WgXcQ 502
+expect GET /audio/bad/loudness 400
+expect GET /audio/dQw4w9WgXcQ/loudness 502
 
 # The queue's server-sent events: the current (empty) queue arrives at once.
 events="$(curl -s -N --max-time 2 -H 'accept: text/event-stream' "$base/queue/events" || true)"
