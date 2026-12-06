@@ -1,0 +1,22 @@
+{
+  "name": "karaoke",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@effect/platform-node": "4.2.1",
+    "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2"
+  },
+  "description": "Karaoke app — Effect HTTP API",
+  "scripts": {
+    "dev": "node --watch src/main.ts",
+    "start": "node src/main.ts",
+    "typecheck": "tsc"
+  },
+  "engines": {
+    "node": ">=24"
+  }
+}
