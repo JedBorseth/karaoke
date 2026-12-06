@@ -16,6 +16,8 @@ from them say so in a header comment.
 - `packages/dsp/` (YIN pitch tracking, room-level mic gating, karaoke scoring
   with automatic lag fitting, and stage note lanes and lyric timing) and their
   tests.
+- `scripts/export-karaoke-model.sh` and `scripts/karaoke/export.py` (HT-Demucs
+  vocals specialist ONNX export and verification).
 
 ```
 MIT License
@@ -52,3 +54,13 @@ their code is included here.
   (`scripts/systemd/karaoke-pot.service`).
 - [FFmpeg](https://ffmpeg.org/): LGPL-2.1+ / GPL-2.0+. Used as a subprocess to
   measure track loudness (`ebur128`).
+
+## Demucs
+
+The model export (`scripts/export-karaoke-model.sh` and
+`scripts/karaoke/export.py`) uses [Demucs](https://github.com/facebookresearch/demucs),
+Meta's music source separation model, which is licensed under the MIT License
+(Copyright (c) Meta Platforms, Inc. and affiliates) for both its code and its
+trained weights. The export downloads Demucs and its `htdemucs_ft` weights into
+a scratch environment when run; neither is included in this repository, and the
+exported ONNX model is not committed.
