@@ -1,0 +1,44 @@
+# bgutil proof-of-origin (PO) token server for yt-dlp, on 127.0.0.1:4416.
+#
+# yt-dlp's bgutil-ytdlp-pot-provider plugin asks this server for a PO token
+# on every YouTube request; the karaoke server never talks to it directly.
+# Install it as a *user* unit (no root needed); README "Server setup" has the
+# full steps:
+#
+#   git clone --depth 1 --branch <plugin version> \
+#     https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git <dir>
+#   (cd <dir>/server && npm ci && npx tsc)
+#   mkdir -p ~/.config/karaoke
+#   printf 'BGUTIL_SERVER_DIR=%s\nNODE=%s\n' <dir>/server "$(command -v node)" \
+#     > ~/.config/karaoke/pot.env
+#   cp scripts/systemd/karaoke-pot.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now karaoke-pot.service
+#   loginctl enable-linger "$USER"   # optional: keep it running while logged out
+#
+# The server is unauthenticated. Keep it on loopback: never change --host to a
+# public address.
+[Unit]
+Description=Karaoke: bgutil PO token server for yt-dlp (127.0.0.1:4416)
+After=network-online.target
+
+[Service]
+# Defaults; ~/.config/karaoke/pot.env overrides them.
+#   BGUTIL_SERVER_DIR  the provider's server/ directory, built with `npx tsc`
+#   NODE               Node >= 22 (an absolute path: user units don't load
+#                      your shell's PATH, so nvm-installed Node isn't found)
+#   POT_PORT           port to listen on (yt-dlp's plugin expects 4416)
+Environment=BGUTIL_SERVER_DIR=%h/.local/share/bgutil-ytdlp-pot-provider/server
+Environment=NODE=/usr/bin/node
+Environment=POT_PORT=4416
+EnvironmentFile=-%h/.config/karaoke/pot.env
+WorkingDirectory=-%h
+ExecStart=/usr/bin/env ${NODE} ${BGUTIL_SERVER_DIR}/build/main.js --host 127.0.0.1 --port ${POT_PORT}
+Restart=on-failure
+RestartSec=5
+# It only generates tokens: keep it small and out of the way.
+Nice=10
+MemoryMax=1G
+
+[Install]
+WantedBy=default.target

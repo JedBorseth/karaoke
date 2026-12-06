@@ -5,10 +5,13 @@ set -euo pipefail
 port="${1:-3999}"
 base="http://127.0.0.1:${port}"
 log="$(mktemp)"
+data="$(mktemp -d)"
 
-PORT="$port" node apps/server/src/main.ts >"$log" 2>&1 &
+# No yt-dlp here: the server must still start, and audio requests must fail
+# with a clear error instead of crashing it.
+PORT="$port" KARAOKE_DATA_DIR="$data" YTDLP_PATH=/nonexistent/yt-dlp node apps/server/src/main.ts >"$log" 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$data"' EXIT
 
 fail() {
   echo "::error::$1"
@@ -39,3 +42,5 @@ expect GET /queue 200
 expect POST /queue/next 409
 expect GET /openapi.json 200
 expect GET /docs 200
+expect GET /audio/bad 400
+expect GET /audio/dQw4w9WgXcQ 502
