@@ -13,6 +13,7 @@ import { Database } from "./db/Database.ts"
 import { Lrclib, queryOf } from "./lyrics/lrclib.ts"
 import { TimedLyrics, TimedLyricsLive, TimedLyricsMemory } from "./lyrics/service.ts"
 import { Queue } from "./Queue.ts"
+import { Session } from "./session/Session.ts"
 
 const SystemHandlers = HttpApiBuilder.group(Api, "system", (handlers) => handlers.handle("health", () => Effect.void))
 
@@ -34,12 +35,30 @@ const QueueHandlers = HttpApiBuilder.group(
   "queue",
   Effect.fn(function* (handlers) {
     const queue = yield* Queue
+    const session = yield* Session
     return handlers.handleAll({
       list: () => queue.list,
-      events: () => Effect.succeed(queue.watch),
+      events: () => Effect.succeed(session.watch),
       enqueue: ({ payload }) => queue.enqueue(payload),
       next: () => queue.next,
-      remove: ({ params }) => queue.remove(params.id)
+      remove: ({ params }) => queue.remove(params.id),
+      move: ({ params, payload }) => queue.move(params.id, payload.before)
+    })
+  })
+)
+
+const SessionHandlers = HttpApiBuilder.group(
+  Api,
+  "session",
+  Effect.fn(function* (handlers) {
+    const session = yield* Session
+    return handlers.handleAll({
+      get: () => session.state,
+      pause: () => session.pause,
+      resume: () => session.resume,
+      skip: () => session.skip,
+      restart: () => session.restart,
+      report: ({ payload }) => session.report(payload)
     })
   })
 )
@@ -74,7 +93,9 @@ export const LyricsHandlers = HttpApiBuilder.group(
   })
 )
 
-const AllHandlers = Layer.mergeAll(SystemHandlers, SongsHandlers, QueueHandlers, LyricsHandlers)
+const AllHandlers = Layer.mergeAll(SystemHandlers, SongsHandlers, QueueHandlers, SessionHandlers, LyricsHandlers).pipe(
+  Layer.provide(Session.layer)
+)
 
 /** No-network, in-memory lyrics stub for tests that don't exercise `/lyrics`. */
 const LyricsStub = TimedLyricsMemory.pipe(
@@ -88,7 +109,7 @@ const LyricsStub = TimedLyricsMemory.pipe(
 export const ApiHandlers = Layer.mergeAll(
   SystemHandlers,
   SongsHandlers,
-  QueueHandlers,
+  Layer.mergeAll(QueueHandlers, SessionHandlers).pipe(Layer.provide(Session.layer)),
   LyricsHandlers.pipe(Layer.provide(LyricsStub))
 ).pipe(Layer.provide(Queue.layerMemory))
 
@@ -125,7 +146,7 @@ const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(
 
 /**
  * Full server routes. Shares one SQLite-backed `Queue` (in `KARAOKE_DATA_DIR`)
- * across the HTTP handlers and `QueuePrefetchLive`; requires `Catalog` and
+ * across the HTTP handlers (and their one `Session`) and `QueuePrefetchLive`; requires `Catalog` and
  * Node services.
  */
 export const Routes = Layer.mergeAll(ServerApiRoutes, DocsRoute, AudioServing).pipe(

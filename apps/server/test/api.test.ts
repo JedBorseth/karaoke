@@ -156,10 +156,10 @@ layer(TestLayer)("Karaoke API", (it) => {
       const events = yield* client.queue.events()
       const received = yield* Queue.unbounded<ReadonlyArray<string>>()
       yield* events.pipe(
-        Stream.runForEach((entries) =>
+        Stream.runForEach((state) =>
           Queue.offer(
             received,
-            entries.map((e) => e.singer)
+            state.entries.map((e) => e.singer)
           )
         ),
         Effect.forkScoped
@@ -184,7 +184,7 @@ layer(TestLayer)("Karaoke API", (it) => {
       const events = yield* client.queue.events()
       const received = yield* Queue.unbounded<number>()
       yield* events.pipe(
-        Stream.runForEach((entries) => Queue.offer(received, entries.length)),
+        Stream.runForEach((state) => Queue.offer(received, state.entries.length)),
         Effect.forkScoped
       )
       assert.strictEqual(yield* Queue.take(received), 0)
