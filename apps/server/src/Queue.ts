@@ -1,6 +1,6 @@
 import type { CatalogUnavailable, SongNotFound } from "@karaoke/api"
 import { type Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound, Song } from "@karaoke/api"
-import { Array as Arr, Context, DateTime, Effect, Layer, type Option, Schema, Stream, SubscriptionRef } from "effect"
+import { Array as Arr, Context, DateTime, Effect, Layer, Option, Result, Schema, Stream, SubscriptionRef } from "effect"
 import { Catalog } from "./catalog/index.ts"
 import { Database } from "./db/Database.ts"
 
@@ -24,7 +24,14 @@ export class Queue extends Context.Service<
     enqueue(input: Enqueue): Effect.Effect<QueueEntry, SongNotFound | CatalogUnavailable>
     /** Pop the next singer off the front of the queue. It is then sung. */
     next: Effect.Effect<QueueEntry, QueueEmpty>
+    /** Take an entry off the queue, wherever it is, as sung. */
+    sing(id: QueueEntryId): Effect.Effect<void, QueueEntryNotFound>
     remove(id: QueueEntryId): Effect.Effect<void, QueueEntryNotFound>
+    /**
+     * Move an entry to just before `before`, or to the end when `before` is
+     * null. Moving an entry before itself, or to where it already is, changes nothing.
+     */
+    move(id: QueueEntryId, before: QueueEntryId | null): Effect.Effect<void, QueueEntryNotFound>
     /** Everyone who has queued a song, most recent first. */
     singers: Effect.Effect<ReadonlyArray<string>>
     /** The last `RECENTLY_SUNG_LIMIT` songs sung, most recent first. */
@@ -57,6 +64,8 @@ export interface QueueStore {
   /** Takes the entry off the queue and records it as sung. */
   readonly sing: (entry: QueueEntry, sungAt: DateTime.Utc) => Effect.Effect<void>
   readonly remove: (id: QueueEntryId) => Effect.Effect<void>
+  /** Puts the queue in this order (the same entries, reordered). */
+  readonly reorder: (entries: ReadonlyArray<QueueEntry>) => Effect.Effect<void>
   readonly singers: Effect.Effect<ReadonlyArray<string>>
   readonly recentlySung: Effect.Effect<ReadonlyArray<SungSong>>
 }
@@ -92,11 +101,31 @@ export const makeQueue = Effect.fnUntraced(function* (store: QueueStore) {
             Effect.as([head, rest] as const)
           )
     ),
+    sing: (id) =>
+      SubscriptionRef.modifyEffect(entries, (current) => {
+        const entry = current.find((e) => e.id === id)
+        return entry === undefined
+          ? Effect.fail(new QueueEntryNotFound({ id }))
+          : DateTime.now.pipe(
+              Effect.flatMap((sungAt) => store.sing(entry, sungAt)),
+              Effect.as([undefined, current.filter((e) => e.id !== id)] as const)
+            )
+      }),
     remove: (id) =>
       SubscriptionRef.modifyEffect(entries, (current) =>
         current.some((e) => e.id === id)
           ? store.remove(id).pipe(Effect.as([undefined, current.filter((e) => e.id !== id)] as const))
           : Effect.fail(new QueueEntryNotFound({ id }))
+      ),
+    move: (id, before) =>
+      SubscriptionRef.modifySomeEffect(entries, (current) =>
+        Result.match(moveEntry(current, id, before), {
+          onFailure: Effect.fail,
+          onSuccess: Option.match({
+            onNone: () => Effect.succeed([undefined, Option.none()] as const),
+            onSome: (moved) => store.reorder(moved).pipe(Effect.as([undefined, Option.some(moved)] as const))
+          })
+        })
       ),
     singers: store.singers,
     recentlySung: store.recentlySung
@@ -120,6 +149,7 @@ export const memoryStore = (): QueueStore => {
         sung.push({ entry, sungAt })
       }),
     remove: () => Effect.void,
+    reorder: () => Effect.void,
     singers: Effect.sync(() => Arr.reverse(Array.from(singers.keys()))),
     recentlySung: Effect.sync(() => Arr.reverse(sung).slice(0, RECENTLY_SUNG_LIMIT))
   }
@@ -173,6 +203,9 @@ export const sqliteStore = ({ connection: db, transaction }: Database["Service"]
      ON CONFLICT (name) DO UPDATE SET last_queued_at = excluded.last_queued_at`
   )
   const deleteEntry = db.prepare("DELETE FROM queue_entries WHERE id = ?")
+  // `position` is unique: park each entry at its new place negated, then flip them all.
+  const parkEntry = db.prepare("UPDATE queue_entries SET position = ? WHERE id = ?")
+  const unparkEntries = db.prepare("UPDATE queue_entries SET position = -position WHERE position < 0")
   const insertSung = db.prepare(
     "INSERT INTO queue_sung (entry_id, singer, song, queued_at, sung_at) VALUES (?, ?, ?, ?, ?)"
   )
@@ -213,6 +246,13 @@ export const sqliteStore = ({ connection: db, transaction }: Database["Service"]
       Effect.sync(() => {
         deleteEntry.run(id)
       }),
+    reorder: (entries) =>
+      Effect.sync(() => {
+        transaction(() => {
+          for (const [index, entry] of entries.entries()) parkEntry.run(-(index + 1), entry.id)
+          unparkEntries.run()
+        })
+      }),
     singers: Effect.sync(() => selectSingers.all()).pipe(
       Effect.flatMap((rows) => decodeRows("queue_singers", rows, decodeSingerRow)),
       Effect.map(Arr.map((row) => row.name))
@@ -227,4 +267,26 @@ export const sqliteStore = ({ connection: db, transaction }: Database["Service"]
       )
     )
   }
+}
+
+/**
+ * The queue with `id` moved to just before `before`, or to the end when
+ * `before` is null. `None` when that changes nothing.
+ */
+export const moveEntry = (
+  entries: ReadonlyArray<QueueEntry>,
+  id: QueueEntryId,
+  before: QueueEntryId | null
+): Result.Result<Option.Option<ReadonlyArray<QueueEntry>>, QueueEntryNotFound> => {
+  const moving = entries.find((entry) => entry.id === id)
+  if (moving === undefined) return Result.fail(new QueueEntryNotFound({ id }))
+  if (before !== null && !entries.some((entry) => entry.id === before)) {
+    return Result.fail(new QueueEntryNotFound({ id: before }))
+  }
+  const rest = entries.filter((entry) => entry.id !== id)
+  const at = before === null ? rest.length : rest.findIndex((entry) => entry.id === before)
+  // Moving before itself: `before` is gone from `rest`, so it stays put.
+  if (at === -1) return Result.succeed(Option.none())
+  const moved = [...rest.slice(0, at), moving, ...rest.slice(at)]
+  return Result.succeed(moved.every((entry, index) => entry === entries[index]) ? Option.none() : Option.some(moved))
 }

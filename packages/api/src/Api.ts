@@ -5,6 +5,7 @@ import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import { LyricsApi } from "./Lyrics.ts"
 import { Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound } from "./Queue.ts"
+import { MoveEntry, NothingOnStage, NotSinging, PlayerReport, QueueState, SessionState } from "./Session.ts"
 import { CatalogUnavailable, SongNotFound } from "./Song.ts"
 import { SongsApi } from "./SongsApi.ts"
 
@@ -21,10 +22,10 @@ export class QueueApi extends HttpApiGroup.make("queue")
     HttpApiEndpoint.get("list", "/", {
       success: Schema.Array(QueueEntry)
     }),
-    // Server-sent events: the whole queue once on connect, then again after
-    // every change. Clients replace their copy with each event.
+    // Server-sent events: the whole queue and session once on connect, then
+    // again after every change. Clients replace their copy with each event.
     HttpApiEndpoint.get("events", "/events", {
-      success: HttpApiSchema.StreamSse({ data: Schema.Array(QueueEntry), keepAlive: "20 seconds" })
+      success: HttpApiSchema.StreamSse({ data: QueueState, keepAlive: "20 seconds" })
     }),
     HttpApiEndpoint.post("enqueue", "/", {
       payload: Enqueue,
@@ -39,14 +40,58 @@ export class QueueApi extends HttpApiGroup.make("queue")
       params: { id: QueueEntryId },
       success: HttpApiSchema.NoContent,
       error: QueueEntryNotFound
+    }),
+    // Reorder: `before` (or the end, when null) must be another queued entry.
+    HttpApiEndpoint.post("move", "/:id/move", {
+      params: { id: QueueEntryId },
+      payload: MoveEntry,
+      success: HttpApiSchema.NoContent,
+      error: QueueEntryNotFound
     })
   )
   .prefix("/queue")
   .annotateMerge(OpenApi.annotations({ title: "Queue", description: "Singer queue for the current session" })) {}
 
+// Host controls answer with the session after the change, and the TV reports
+// what it plays. Each change also goes out on `GET /queue/events`.
+export class SessionApi extends HttpApiGroup.make("session")
+  .add(
+    HttpApiEndpoint.get("get", "/", {
+      success: SessionState
+    }),
+    HttpApiEndpoint.post("pause", "/pause", {
+      success: SessionState,
+      error: NotSinging
+    }),
+    HttpApiEndpoint.post("resume", "/resume", {
+      success: SessionState,
+      error: NotSinging
+    }),
+    // End the current singer's turn now and count in the next one.
+    HttpApiEndpoint.post("skip", "/skip", {
+      success: SessionState,
+      error: NothingOnStage
+    }),
+    // Count the current singer in again from the top of their song.
+    HttpApiEndpoint.post("restart", "/restart", {
+      success: SessionState,
+      error: NothingOnStage
+    }),
+    // From the TV. A report about another song or an earlier take is ignored.
+    HttpApiEndpoint.post("report", "/player", {
+      payload: PlayerReport,
+      success: SessionState
+    })
+  )
+  .prefix("/session")
+  .annotateMerge(
+    OpenApi.annotations({ title: "Session", description: "Who's on stage, the TV's playback and host controls" })
+  ) {}
+
 export class Api extends HttpApi.make("karaoke-api")
   .add(SystemApi)
   .add(SongsApi)
   .add(QueueApi)
+  .add(SessionApi)
   .add(LyricsApi)
   .annotateMerge(OpenApi.annotations({ title: "Karaoke API" })) {}

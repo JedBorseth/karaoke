@@ -1,16 +1,23 @@
 import { Component } from "@effect/ui"
 import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing"
-import { Locator } from "@effect/ui/testing"
+import { Locator, Story } from "@effect/ui/testing"
 import { assert, describe, it } from "@effect/vitest"
 import type { Lyrics } from "@karaoke/api"
 import { Effect } from "effect"
 import { timedLines } from "../domain/LyricTiming.ts"
 import type { EngineStatus, PlaybackState } from "../domain/Playback.ts"
-import { africa, believin, entry, prayer } from "../testing/fixtures.ts"
-import { AdjustAvOffset, PlayTrack, StopPlayback, UnlockAudio } from "./audio/Playback.ts"
+import { africa, believin, countingIn, entry, prayer, queueState, singing } from "../testing/fixtures.ts"
+import { AdjustAvOffset, UnlockAudio } from "./audio/Playback.ts"
 import { FollowSongClock } from "./FollowSongClock.ts"
 import { qrPath } from "./QrCode.ts"
-import { FinishEntry, idleLyric, TvShellMessage, TvShellNoDeps, WaitBeforeHidingOffset } from "./TvShell.ts"
+import {
+  countdownSeconds,
+  idleLyric,
+  SendPlayerReport,
+  TvShellMessage,
+  TvShellNoDeps,
+  WaitBeforeHidingOffset
+} from "./TvShell.ts"
 
 const joinUrl = "http://192.168.1.20:3000/"
 const nowSinging = HtmlLocator.role("region", { name: "Now singing" })
@@ -45,8 +52,10 @@ describe("TvShell", () => {
       const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
       s.expectMount(idleMount)
         .loaded("playback", idle)
-        .loaded("queue", [entry("e1", "Jed", africa), entry("e2", "Josh", believin), entry("e3", "Ana", prayer)])
-        .resolve(PlayTrack, Component.noop)
+        .loaded(
+          "queue",
+          singing([entry("e1", "Jed", africa), entry("e2", "Josh", believin), entry("e3", "Ana", prayer)])
+        )
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
         .expect(Locator.inside(nowSinging, HtmlLocator.role("heading", { name: "Jed" })))
@@ -71,14 +80,12 @@ describe("TvShell", () => {
     })
   )
 
-  it.effect("plays the head of the queue and wipes its lyrics in time", () =>
+  it.effect("shows the lyrics of the song on stage, wiped in time", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
       s.expectMount(idleMount)
         .loaded("playback", idle)
-        .loaded("queue", [entry("e1", "Jed", africa)])
-      assert.deepStrictEqual(s.pending[0]?.command.args, { trackId: "e1", videoId: africa.videoId })
-      s.resolve(PlayTrack, Component.noop)
+        .loaded("queue", singing([entry("e1", "Jed", africa)]))
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .expect(Locator.inside(lyricsPanel, Locator.text("Finding the lyrics…")))
         .toExist()
@@ -99,56 +106,44 @@ describe("TvShell", () => {
     })
   )
 
-  it.effect("doesn't restart the song it's already playing", () =>
+  it.effect("counts the singer in, then shows them singing, paused and finished", () =>
     Effect.gen(function* () {
+      const jed = entry("e1", "Jed", africa)
+      const josh = entry("e2", "Josh", believin)
       const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
       s.expectMount(idleMount)
-        .loaded("playback", playing("e1"))
-        .loaded("queue", [entry("e1", "Jed", africa)])
-        .expectNone()
+        .loaded("playback", idle)
+        .loaded("queue", countingIn([jed, josh], 8_000))
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
-        // A phone queues another singer: still Jed's song.
-        .loaded("queue", [entry("e1", "Jed", africa), entry("e2", "Josh", believin)])
-        .expectNone()
-        .expect(Locator.inside(lyricsPanel, Locator.text("No synced lyrics for this song")))
+        .expect(Locator.inside(nowSinging, Locator.text("Get ready")))
         .toExist()
-    })
-  )
-
-  it.effect("takes a finished song out of the queue and moves on", () =>
-    Effect.gen(function* () {
-      const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
-      s.expectMount(idleMount)
-        .loaded("playback", playing("e1"))
-        .loaded("queue", [entry("e1", "Jed", africa), entry("e2", "Josh", believin)])
-        .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
-        .loadFailed("lyrics", "NotFound")
-        .loaded("playback", status({ _tag: "Ended", trackId: "e1", videoId: africa.videoId }))
-      assert.deepStrictEqual(s.pending[0]?.command.args, { id: "e1" })
-      s.resolve(FinishEntry, Component.noop)
-        .loaded("queue", [entry("e2", "Josh", believin)])
-        .resolve(PlayTrack, Component.noop)
+        .subscription("countIn:8000", TvShellMessage.Ticked({ now: 2_500 }))
+        .expect(HtmlLocator.role("timer", { name: "Count-in" }))
+        .toHaveText("6")
+        .loaded("queue", singing([jed, josh]))
+        .expect(HtmlLocator.role("timer"))
+        .toBeAbsent()
+        .expect(Locator.inside(nowSinging, Locator.text("Now singing")))
+        .toExist()
+        .loaded("queue", singing([jed, josh], 30, true))
+        .expect(Locator.inside(nowSinging, Locator.text("Paused")))
+        .toExist()
+        .loaded("queue", queueState([jed, josh], { _tag: "Results", entry: jed, take: 1, until: 90_000 }))
+        .expect(Locator.text("Nice one, Jed!"))
+        .toExist()
+        // Jed is still on stage, so only Josh is waiting.
+        .expect(Locator.inside(upNext, Locator.tag("li")))
+        .toHaveCount(1)
+        // The next singer is called; the lyrics follow them.
+        .loaded("queue", countingIn([josh]))
         .expectMount(FollowSongClock({ videoId: believin.videoId, lines: [] }))
         .loadFailed("lyrics", "Unavailable")
         .expect(Locator.inside(nowSinging, HtmlLocator.role("heading", { name: "Josh" })))
         .toExist()
         .expect(Locator.inside(upNext, Locator.text("Nobody yet")))
         .toExist()
-    })
-  )
-
-  it.effect("stops the music when the queue empties", () =>
-    Effect.gen(function* () {
-      const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
-      s.expectMount(idleMount)
-        .loaded("playback", playing("e1"))
-        .loaded("queue", [entry("e1", "Jed", africa)])
-        .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
-        .loadFailed("lyrics", "NotFound")
-        .loaded("queue", [])
-        .expectExact(StopPlayback)
-        .resolve(StopPlayback, Component.noop)
+        .loaded("queue", queueState([]))
         .expectMount(idleMount)
         .expect(Locator.text("The stage is open"))
         .toExist()
@@ -157,12 +152,49 @@ describe("TvShell", () => {
     })
   )
 
+  it.effect("says when the next song isn't ready yet", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
+      s.expectMount(idleMount)
+        .loaded("playback", idle)
+        .loaded("queue", queueState([entry("e1", "Jed", africa)]))
+        .expect(Locator.text("Getting the next song ready…"))
+        .toExist()
+    })
+  )
+
+  it.effect("plays the stage and sends the player's reports to the server", () =>
+    Effect.gen(function* () {
+      const jed = entry("e1", "Jed", africa)
+      const report = { _tag: "Started", entryId: jed.id, take: 1, seconds: 0 } as const
+      const s = yield* Story.make(TvShellNoDeps, { joinUrl })
+      s.loaded("playback", idle)
+        .loaded("queue", countingIn([jed]))
+        .loadFailed("lyrics", "NotFound")
+      assert.deepStrictEqual(s.subscriptions.slice(1), [
+        `playback:${JSON.stringify([jed.id, 1, africa.videoId, 0, 8_000, false, true]).slice(1, -1)}`,
+        "playerReports",
+        "countIn:8000"
+      ])
+      s.send(TvShellMessage.ReportedPlayback({ report })).expectExact(SendPlayerReport)
+      assert.deepStrictEqual(s.pending[0]?.command.args, { report })
+      s.resolve(SendPlayerReport, Component.noop)
+    })
+  )
+
+  it("counts down in whole seconds", () => {
+    assert.strictEqual(countdownSeconds(8_000, 0), 8)
+    assert.strictEqual(countdownSeconds(8_000, 7_001), 1)
+    assert.strictEqual(countdownSeconds(8_000, 8_000), 0)
+    assert.strictEqual(countdownSeconds(8_000, 9_000), 0)
+  })
+
   it.effect("says why a song couldn't play", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
       s.expectMount(idleMount)
         .loaded("playback", status({ _tag: "Failed", trackId: "e1", videoId: africa.videoId, reason: "no audio" }))
-        .loaded("queue", [entry("e1", "Jed", africa)])
+        .loaded("queue", singing([entry("e1", "Jed", africa)]))
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
         .expect(HtmlLocator.role("status"))
@@ -175,7 +207,7 @@ describe("TvShell", () => {
       const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
       s.expectMount(idleMount)
         .loaded("playback", status(playing("e1").playback, { suspended: true }))
-        .loaded("queue", [entry("e1", "Jed", africa)])
+        .loaded("queue", singing([entry("e1", "Jed", africa)]))
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
         .expect(HtmlLocator.role("status"))
@@ -192,7 +224,10 @@ describe("TvShell", () => {
   it.effect("nudges the A/V offset from the keyboard and shows it for a moment", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
-      s.expectMount(idleMount).loaded("playback", idle).loaded("queue", []).fireDocument("keydown", { key: "]" })
+      s.expectMount(idleMount)
+        .loaded("playback", idle)
+        .loaded("queue", queueState([]))
+        .fireDocument("keydown", { key: "]" })
       assert.deepStrictEqual(s.pending[0]?.command.args, { deltaMs: 10 })
       s.resolve(AdjustAvOffset, Component.noop)
         .loaded("playback", status({ _tag: "Idle" }, { avOffsetMs: 40 }))
@@ -210,10 +245,7 @@ describe("TvShell", () => {
       const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
       s.expectMount(idleMount)
         .loaded("playback", playing("A"))
-        .loaded(
-          "queue",
-          singers.map((singer) => entry(singer, singer, africa))
-        )
+        .loaded("queue", singing(singers.map((singer) => entry(singer, singer, africa))))
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
         // A sings; B to F are shown; G and H are summarized.
@@ -225,7 +257,11 @@ describe("TvShell", () => {
   it.effect("warns when phones can't reach the join URL", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl: "http://localhost:5173/" })
-      s.expectMount(idleMount).loaded("playback", idle).loaded("queue", []).expect(HtmlLocator.role("alert")).toExist()
+      s.expectMount(idleMount)
+        .loaded("playback", idle)
+        .loaded("queue", queueState([]))
+        .expect(HtmlLocator.role("alert"))
+        .toExist()
     })
   )
 })

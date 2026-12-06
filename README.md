@@ -98,7 +98,7 @@ pnpm workspace:
 ```
 packages/api/     @karaoke/api: the HttpApi contract, schemas and errors,
                   shared by the server and every client
-apps/server/      @karaoke/server: Effect services (Catalog, Queue), HTTP handlers,
+apps/server/      @karaoke/server: Effect services (Catalog, Queue, Session), HTTP handlers,
                   Node entrypoint (src/main.ts) and tests (test/).
                   Serves apps/web/dist too once it's built.
   src/analysis/   EBU R128 loudness measurement via ffmpeg (`ebur128`) and gain calculation
@@ -107,6 +107,8 @@ apps/server/      @karaoke/server: Effect services (Catalog, Queue), HTTP handle
   src/audio/      YouTube audio: yt-dlp resolution, the download cache,
                   queue prefetching, GET /audio/:videoId and GET /audio/:videoId/loudness
   src/lyrics/     Synced lyrics: LRC parser, LRCLIB lookup and SQLite cache
+  src/session/    Karaoke session: the pure state machine (model.ts) and the
+                  service that runs it against the queue (Session.ts)
 apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
                   src/phone/ phone remote, src/tv/ TV view and /tv/mics setup
                   (each its own lazy chunk), src/tv/visuals/ the TV's cover-colored
@@ -130,26 +132,39 @@ commit. Bump them together.
 
 ## Endpoints
 
-| Method | Path                       | Description                                                  |
-| ------ | -------------------------- | ------------------------------------------------------------ |
-| GET    | `/health`                  | Health check                                                 |
-| GET    | `/songs`                   | Search catalog songs (`?search=`)                            |
-| GET    | `/songs/suggestions`       | Type-ahead search suggestions (`?q=`)                        |
-| GET    | `/songs/:id`               | Get a song by YouTube video ID                               |
-| GET    | `/queue`                   | Current singer queue                                         |
-| GET    | `/queue/events`            | Queue as server-sent events (on connect and on every change) |
-| POST   | `/queue`                   | Queue a singer + song                                        |
-| POST   | `/queue/next`              | Pop the next singer                                          |
-| DELETE | `/queue/:id`               | Remove a queue entry                                         |
-| GET    | `/lyrics`                  | Synced lyrics (`?title=&artist=&durationSeconds=`)           |
-| GET    | `/lyrics/:videoId`         | Synced lyrics for a catalog song by YouTube video ID         |
-| GET    | `/audio/:videoId`          | A song's audio (AAC in MP4), with byte ranges                |
-| GET    | `/audio/:videoId/loudness` | A song's EBU R128 loudness and playback gain (`Loudness`)    |
+| Method | Path                       | Description                                                              |
+| ------ | -------------------------- | ------------------------------------------------------------------------ |
+| GET    | `/health`                  | Health check                                                             |
+| GET    | `/songs`                   | Search catalog songs (`?search=`)                                        |
+| GET    | `/songs/suggestions`       | Type-ahead search suggestions (`?q=`)                                    |
+| GET    | `/songs/:id`               | Get a song by YouTube video ID                                           |
+| GET    | `/queue`                   | Current singer queue                                                     |
+| GET    | `/queue/events`            | Queue and session as server-sent events (on connect and on every change) |
+| POST   | `/queue`                   | Queue a singer + song                                                    |
+| POST   | `/queue/next`              | Pop the next singer                                                      |
+| DELETE | `/queue/:id`               | Remove a queue entry                                                     |
+| POST   | `/queue/:id/move`          | Reorder: move an entry before another (`{ before }`, null = last)        |
+| GET    | `/session`                 | Who's on stage: idle, count-in, singing or results                       |
+| POST   | `/session/pause`           | Host: pause the song (`/session/resume` to go on)                        |
+| POST   | `/session/skip`            | Host: end this turn and call the next singer                             |
+| POST   | `/session/restart`         | Host: count the singer in again from the top                             |
+| POST   | `/session/player`          | TV: report the song started, its position, ended or failed               |
+| GET    | `/lyrics`                  | Synced lyrics (`?title=&artist=&durationSeconds=`)                       |
+| GET    | `/lyrics/:videoId`         | Synced lyrics for a catalog song by YouTube video ID                     |
+| GET    | `/audio/:videoId`          | A song's audio (AAC in MP4), with byte ranges                            |
+| GET    | `/audio/:videoId/loudness` | A song's EBU R128 loudness and playback gain (`Loudness`)                |
 
 `/audio/:videoId` is a plain router route, not part of the `HttpApi` contract
 (so it isn't in `/openapi.json`): it streams raw bytes and answers 206/416 for
 Range requests, which HttpApi's schema-typed responses don't model. Clients
 use it as an `<audio>` source URL.
+
+The session runs on the server (`apps/server/src/session/`): the queue's first
+entry is counted in (8 seconds), the TV starts the song when the count-in
+ends and reports its position, and when the song ends the TV shows results
+for 10 seconds before the next singer is called. The entry on stage stays in
+the queue until its turn is over. Phones show "you're up next" and the host
+controls; any phone can pause, skip, restart and reorder.
 
 The song catalog searches YouTube Music and filters out karaoke/backing-track/cover uploads so the server derives its own backing tracks from original recordings. The queue, its singers, and recently sung songs are kept in SQLite (`<data>/karaoke.sqlite`), so a restart keeps the night going.
 

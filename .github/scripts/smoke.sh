@@ -51,9 +51,15 @@ expect GET /audio/dQw4w9WgXcQ 502
 expect GET /audio/bad/loudness 400
 expect GET /audio/dQw4w9WgXcQ/loudness 502
 
-# The queue's server-sent events: the current (empty) queue arrives at once.
+expect GET /session 200
+expect POST /session/skip 409
+expect POST /session/pause 409
+
+# The queue's server-sent events: the current (empty) queue and the idle
+# session arrive at once.
 events="$(curl -s -N --max-time 2 -H 'accept: text/event-stream' "$base/queue/events" || true)"
-grep -q '^data: \[\]' <<<"$events" || fail "GET /queue/events sent no initial queue event: $events"
+grep -q '^data: {"entries":\[\],"session":{"revision":0,"stage":{"_tag":"Idle"}}' <<<"$events" ||
+  fail "GET /queue/events sent no initial queue event: $events"
 echo "ok  GET /queue/events -> initial queue event"
 
 # Once the web app is built (`pnpm build`), the server serves it too.
