@@ -1,0 +1,79 @@
+name: CI
+
+# One workflow checks and tests every pull request, merge queue entry, and push
+# to main.
+#
+# The "CI passed" job at the end is the one check the "Protect main" ruleset
+# requires: it passes only when every other job passed, so jobs can be added,
+# split, or renamed without touching the ruleset.
+
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  # A new push to a pull request replaces its old run. Runs on main finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Lint, typecheck, tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # Reads the pnpm version from package.json's packageManager field.
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # `biome ci` fails on lint errors and unformatted files without writing.
+      - name: Lint and format
+        run: pnpm exec biome ci .
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Tests
+        run: pnpm test
+
+  # Boots the real Node server and hits it over HTTP, catching startup and
+  # wiring problems the in-memory tests can't.
+  smoke:
+    name: Server smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --prod
+      - name: Smoke test
+        run: .github/scripts/smoke.sh
+
+  gate:
+    name: CI passed
+    if: ${{ !cancelled() }}
+    needs: [check, smoke]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          # Skipped is fine; failed or cancelled is not.
+          if [[ " $RESULTS " == *" failure "* || " $RESULTS " == *" cancelled "* ]]; then
+            exit 1
+          fi

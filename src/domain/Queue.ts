@@ -23,8 +23,4 @@ export class QueueEntryNotFound extends Schema.TaggedError<QueueEntryNotFound>()
   { httpApiStatus: 404 }
 ) {}
 
-export class QueueEmpty extends Schema.TaggedError<QueueEmpty>()(
-  "QueueEmpty",
-  {},
-  { httpApiStatus: 409 }
-) {}
+export class QueueEmpty extends Schema.TaggedError<QueueEmpty>()("QueueEmpty", {}, { httpApiStatus: 409 }) {}

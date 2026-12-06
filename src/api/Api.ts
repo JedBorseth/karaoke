@@ -1,7 +1,8 @@
 // The API definition is shared by the server and any typed clients
 // (e.g. a future web or mobile frontend), so keep server code out of here.
-import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
+
 import { Schema } from "effect"
+import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import { Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound } from "../domain/Queue.ts"
 import { CreateSong, Song, SongId, SongNotFound } from "../domain/Song.ts"
 
@@ -28,8 +29,7 @@ export class SongsApi extends HttpApiGroup.make("songs")
     })
   )
   .prefix("/songs")
-  .annotateMerge(OpenApi.annotations({ title: "Songs", description: "Song catalog" }))
-{}
+  .annotateMerge(OpenApi.annotations({ title: "Songs", description: "Song catalog" })) {}
 
 export class QueueApi extends HttpApiGroup.make("queue")
   .add(
@@ -52,12 +52,10 @@ export class QueueApi extends HttpApiGroup.make("queue")
     })
   )
   .prefix("/queue")
-  .annotateMerge(OpenApi.annotations({ title: "Queue", description: "Singer queue for the current session" }))
-{}
+  .annotateMerge(OpenApi.annotations({ title: "Queue", description: "Singer queue for the current session" })) {}
 
 export class Api extends HttpApi.make("karaoke-api")
   .add(SystemApi)
   .add(SongsApi)
   .add(QueueApi)
-  .annotateMerge(OpenApi.annotations({ title: "Karaoke API" }))
-{}
+  .annotateMerge(OpenApi.annotations({ title: "Karaoke API" })) {}
