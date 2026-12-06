@@ -1,6 +1,7 @@
-import { Component, Head, Router, UiSchema } from "@effect/ui"
+import { Command, Component, Head, Router, UiSchema } from "@effect/ui"
 import { Html, HtmlHead } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
+import { KeyValueStore } from "effect/persistence"
 import { MicSettings, storedMicSettings } from "./audio/MicSettings.ts"
 import { joinUrl } from "./domain/JoinUrl.ts"
 import { PhonePage } from "./phone/PhonePage.ts"
@@ -32,24 +33,50 @@ export const appProps = (origin: string) =>
   })
 
 export const AppMessage = UiSchema.TaggedEnum({
-  ChangedRoute: { route: AppRoute }
+  ChangedRoute: { route: AppRoute },
+  CompletedLoadMicSettings: { settings: MicSettings }
 })
 
-export const App = Html.component({
+/** Reloads shared mic settings before mounting `/tv/mics` after SPA navigation from `/tv`. */
+export class LoadAppMicSettings extends Command.Service<LoadAppMicSettings>()("app/LoadMicSettings", {
+  success: AppMessage,
+  mode: "switch"
+}) {
+  static readonly layer = this.toLayer(
+    Effect.gen(function* () {
+      const store = yield* KeyValueStore.KeyValueStore
+      return () =>
+        storedMicSettings.pipe(
+          Effect.provideService(KeyValueStore.KeyValueStore, store),
+          Effect.map((settings) => AppMessage.CompletedLoadMicSettings({ settings }))
+        )
+    })
+  )
+}
+
+export const AppNoDeps = Html.component({
   name: "App",
   props: AppProps,
-  model: Schema.Struct({ route: AppRoute }),
+  model: Schema.Struct({
+    route: AppRoute,
+    micSettings: MicSettings,
+    loadingMicSettings: Schema.Boolean
+  }),
   message: AppMessage
 }).make({
-  init: ($) => ({ route: $.props.route }),
+  init: ($) => ({ route: $.props.route, micSettings: $.props.micSettings, loadingMicSettings: false }),
   update: {
-    ChangedRoute: ($, { route }) => $.evolve({ route })
+    ChangedRoute: ($, { route }) =>
+      route._tag === "TvMics"
+        ? $.evolve({ route, loadingMicSettings: true }).run(LoadAppMicSettings.make())
+        : $.evolve({ route, loadingMicSettings: false }),
+    CompletedLoadMicSettings: ($, { settings }) => $.evolve({ micSettings: settings, loadingMicSettings: false })
   },
   subscriptions: ({ model }) => [
     Router.subscription(AppRoute, model.route, (route) => AppMessage.ChangedRoute({ route }))
   ],
   head: () => [Head.titleTemplate((title) => `${title} · Karaoke`), HtmlHead.lang("en")],
-  view: (h, { route }) =>
+  view: (h, { route, micSettings, loadingMicSettings }) =>
     AppRoute.match(route, {
       Phone: () => PhonePage(h, { props: { initialSinger: h.props.singer } }),
       Tv: (route) =>
@@ -61,13 +88,17 @@ export const App = Html.component({
               .children(result._tag === "Failure" ? "Couldn't load the stage. Reload the page." : "Loading the stage…")
         }),
       TvMics: () =>
-        MicPage(h, {
-          props: { initialSettings: h.props.micSettings },
-          fallback: (result) =>
-            h.p
-              .class("p-12 text-3xl text-white/60")
-              .children(result._tag === "Failure" ? "Couldn't load mic setup. Reload the page." : "Loading mic setup…")
-        }),
+        loadingMicSettings
+          ? h.p.class("p-12 text-3xl text-white/60").children("Loading mic setup…")
+          : MicPage(h, {
+              props: { initialSettings: micSettings },
+              fallback: (result) =>
+                h.p
+                  .class("p-12 text-3xl text-white/60")
+                  .children(
+                    result._tag === "Failure" ? "Couldn't load mic setup. Reload the page." : "Loading mic setup…"
+                  )
+            }),
       NotFound: () =>
         h.main
           .class("mx-auto flex min-h-dvh max-w-xl flex-col justify-center gap-4 px-4")
@@ -78,3 +109,5 @@ export const App = Html.component({
           )
     })
 })
+
+export const App = AppNoDeps.pipe(Component.provide(LoadAppMicSettings.layer))

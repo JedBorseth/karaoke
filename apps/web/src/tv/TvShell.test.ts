@@ -1,15 +1,32 @@
 import { Component } from "@effect/ui"
-import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing"
-import { Locator, Story } from "@effect/ui/testing"
+import { HtmlLocator, HtmlPlay, HtmlScene } from "@effect/ui/html/testing"
+import { Locator, Story, TestHost } from "@effect/ui/testing"
 import { assert, describe, it } from "@effect/vitest"
 import type { Chart, Lyrics } from "@karaoke/api"
-import { Effect } from "effect"
+import { Effect, Exit, Layer, Option, Scope, Stream } from "effect"
+import { KeyValueStore } from "effect/persistence"
+import { MicInput } from "../audio/MicInput.ts"
+import { defaultMicSettings } from "../audio/MicSettings.ts"
 import { chartLines, timedLines } from "../domain/LyricTiming.ts"
 import type { EngineStatus, PlaybackState } from "../domain/Playback.ts"
+import { LiveQueue } from "../queries/LiveQueue.ts"
+import { SongChart } from "../queries/SongChart.ts"
+import { SongLyrics } from "../queries/SongLyrics.ts"
 import { africa, believin, countingIn, entry, prayer, queueState, singing } from "../testing/fixtures.ts"
-import { AdjustAvOffset, UnlockAudio } from "./audio/Playback.ts"
+import { AudioEngine, MicInputFromEngine } from "./audio/AudioEngine.ts"
+import {
+  AdjustAvOffset,
+  PausePlayback,
+  PlaybackStatus,
+  PlayTrack,
+  ResumePlayback,
+  SeekPlayback,
+  StopPlayback,
+  UnlockAudio
+} from "./audio/Playback.ts"
 import { FollowSongClock } from "./FollowSongClock.ts"
 import { qrPath } from "./QrCode.ts"
+import { StageDirector } from "./StagePlayback.ts"
 import {
   countdownSeconds,
   idleLyric,
@@ -343,4 +360,260 @@ describe("qrPath", () => {
     assert.match(d, /^M4 4h1v1h-1z/)
     assert.deepStrictEqual(qrPath("http://192.168.1.20:3000/"), { d, size })
   })
+})
+
+interface FakeNode {
+  readonly kind: string
+  readonly connections: Array<FakeNode>
+  disconnected: boolean
+  readonly connect: (dest: FakeNode) => FakeNode
+  readonly disconnect: () => void
+  readonly gain?: {
+    value: number
+    cancelScheduledValues: () => void
+    setTargetAtTime: (value: number) => void
+  }
+  type?: string
+  readonly frequency?: { value: number }
+  readonly Q?: { value: number }
+  buffer?: unknown
+  curve?: unknown
+  oversample?: string
+  fftSize?: number
+  smoothingTimeConstant?: number
+  readonly getFloatTimeDomainData?: (buf: Float32Array) => void
+}
+
+const makeFakeAudioGraph = () => {
+  const createdNodes: Array<FakeNode> = []
+  const incoming = new Map<FakeNode, Array<FakeNode>>()
+
+  const makeParam = (initial: number) => {
+    const param = {
+      value: initial,
+      cancelScheduledValues: () => undefined,
+      setTargetAtTime: (next: number) => {
+        param.value = next
+      }
+    }
+    return param
+  }
+
+  const makeNode = (kind: string, extra: Partial<FakeNode> = {}): FakeNode => {
+    const node: FakeNode = {
+      kind,
+      connections: [],
+      disconnected: false,
+      connect: (dest: FakeNode) => {
+        node.connections.push(dest)
+        const list = incoming.get(dest) ?? []
+        list.push(node)
+        incoming.set(dest, list)
+        return dest
+      },
+      disconnect: () => {
+        node.disconnected = true
+      },
+      ...extra
+    }
+    createdNodes.push(node)
+    return node
+  }
+
+  let closed = false
+  const context = {
+    sampleRate: 48_000,
+    state: "running",
+    currentTime: 0,
+    baseLatency: 0.00267,
+    outputLatency: 0.01067,
+    audioWorklet: undefined,
+    resume: () => Promise.resolve(),
+    close: () => {
+      closed = true
+      return Promise.resolve()
+    },
+    createGain: () => makeNode("gain", { gain: makeParam(1) }),
+    createBiquadFilter: () => makeNode("biquad", { type: "lowpass", frequency: { value: 350 }, Q: { value: 1 } }),
+    createConvolver: () => makeNode("convolver"),
+    createBuffer: () => ({ copyToChannel: () => undefined }),
+    createWaveShaper: () => makeNode("waveshaper"),
+    createAnalyser: () =>
+      makeNode("analyser", {
+        fftSize: 512,
+        smoothingTimeConstant: 0,
+        getFloatTimeDomainData: (buf: Float32Array) => buf.fill(0)
+      }),
+    createMediaStreamSource: () => makeNode("mediaStreamSource"),
+    createChannelSplitter: () => makeNode("splitter")
+  }
+
+  const master = makeNode("master", { gain: makeParam(1) })
+  const music = makeNode("music", { gain: makeParam(1) })
+
+  return {
+    context: context as unknown as AudioContext,
+    master: master as unknown as GainNode,
+    music: music as unknown as GainNode,
+    masterNode: master,
+    musicNode: music,
+    incoming,
+    createdNodes,
+    isClosed: () => closed
+  }
+}
+
+const withFakeMediaDevices = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    let getUserMediaCalls = 0
+    let stoppedTracks = 0
+    const prevDescriptor = Object.getOwnPropertyDescriptor(globalThis.navigator, "mediaDevices")
+
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        Object.defineProperty(globalThis.navigator, "mediaDevices", {
+          configurable: true,
+          value: {
+            getUserMedia: async () => {
+              getUserMediaCalls += 1
+              return {
+                getTracks: () => [
+                  {
+                    stop: () => {
+                      stoppedTracks += 1
+                    }
+                  }
+                ]
+              }
+            },
+            enumerateDevices: async () => []
+          }
+        })
+      }),
+      () =>
+        Effect.sync(() => {
+          if (prevDescriptor !== undefined) {
+            Object.defineProperty(globalThis.navigator, "mediaDevices", prevDescriptor)
+          } else {
+            Reflect.deleteProperty(globalThis.navigator, "mediaDevices")
+          }
+        })
+    )
+
+    const result = yield* effect
+    return { result, getUserMediaCalls, stoppedTracks }
+  })
+
+const makeFakeAudioEngineLayer = (fake: ReturnType<typeof makeFakeAudioGraph>) =>
+  Layer.succeed(
+    AudioEngine,
+    AudioEngine.of({
+      status: Effect.succeed(idle),
+      changes: Stream.make(idle),
+      play: () => Effect.void,
+      pause: Effect.void,
+      resume: Effect.void,
+      seek: () => Effect.void,
+      stop: Effect.void,
+      unlock: Effect.void,
+      setAvOffset: () => Effect.void,
+      positionAt: () => undefined,
+      graph: Option.some({ context: fake.context, master: fake.master, music: fake.music })
+    })
+  )
+
+describe("TvShell MicInput wiring from AudioEngine", () => {
+  it.effect(
+    "routes MicInput into the engine's master bus (not music), exposes pitch taps, and tears down cleanly",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fake = makeFakeAudioGraph()
+          const engineLayer = makeFakeAudioEngineLayer(fake)
+
+          const { stoppedTracks, getUserMediaCalls } = yield* withFakeMediaDevices(
+            Effect.gen(function* () {
+              const scope = yield* Scope.make()
+              const services = yield* Layer.buildWithScope(MicInputFromEngine.pipe(Layer.provide(engineLayer)), scope)
+              const micInput = services.mapUnsafe.get(MicInput.key) as typeof MicInput.Service
+
+              // Output connects directly to the engine's master bus, bypassing the music bus's loudness gain.
+              const intoMaster = fake.incoming.get(fake.masterNode) ?? []
+              const intoMusic = fake.incoming.get(fake.musicNode) ?? []
+              assert.isAbove(intoMaster.length, 0)
+              assert.strictEqual(intoMaster[0]?.kind, "waveshaper")
+              assert.strictEqual(intoMusic.length, 0)
+              assert.strictEqual(micInput.getAudioInfo().sampleRate, 48_000)
+
+              yield* micInput.applySettings(defaultMicSettings, true)
+
+              // Post-HPF, pre-reverb pitch tap nodes are exposed for pitch detection (#10).
+              const tap1 = micInput.getPitchTap("mic1") as unknown as FakeNode | null
+              const tap2 = micInput.getPitchTap("mic2") as unknown as FakeNode | null
+              assert.isNotNull(tap1)
+              assert.isNotNull(tap2)
+              if (tap1 !== null) assert.strictEqual(fake.incoming.get(tap1)?.[0]?.kind, "biquad")
+              if (tap2 !== null) assert.strictEqual(fake.incoming.get(tap2)?.[0]?.kind, "biquad")
+
+              // Closing the scope stops mic tracks and disconnects mic nodes without closing AudioEngine's context.
+              yield* Scope.close(scope, Exit.void)
+              assert.isTrue(intoMaster[0]?.disconnected)
+              assert.isFalse(fake.isClosed())
+            })
+          )
+
+          assert.strictEqual(getUserMediaCalls, 1)
+          assert.strictEqual(stoppedTracks, 1)
+        })
+      )
+  )
+
+  it.effect("TvShell provides engine-backed MicInput to its compact mic panel", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fake = makeFakeAudioGraph()
+        const engineLayer = makeFakeAudioEngineLayer(fake)
+        const tvLayer = Layer.mergeAll(
+          PlaybackStatus.layer,
+          PlayTrack.layer,
+          PausePlayback.layer,
+          ResumePlayback.layer,
+          SeekPlayback.layer,
+          StopPlayback.layer,
+          UnlockAudio.layer,
+          AdjustAvOffset.layer,
+          StageDirector.layerAudioEngine,
+          MicInputFromEngine
+        ).pipe(
+          Layer.provideMerge(engineLayer),
+          Layer.merge(LiveQueue.toLayer(() => Stream.make(queueState([])))),
+          Layer.merge(SongLyrics.toLayer(() => Effect.fail("NotFound" as const))),
+          Layer.merge(SongChart.toLayer(() => Effect.fail("NotReady" as const))),
+          Layer.merge(SendPlayerReport.toLayer(() => Effect.void)),
+          Layer.provideMerge(KeyValueStore.layerMemory),
+          Layer.provideMerge(TestHost.layer())
+        )
+
+        const { getUserMediaCalls, stoppedTracks } = yield* withFakeMediaDevices(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const play = yield* HtmlPlay.make(TvShellNoDeps.pipe(Component.provide(tvLayer)), { joinUrl })
+              yield* play.click(HtmlLocator.role("button", { name: "Mics (M)" }))
+              yield* play.click(HtmlLocator.role("switch", { name: "Live monitoring" }))
+              yield* play
+                .expect(HtmlLocator.role("switch", { name: "Live monitoring" }))
+                .toHaveAttribute("aria-checked", "true")
+
+              // MicInput routed through the fake engine's master bus, not the music bus.
+              assert.isAbove((fake.incoming.get(fake.masterNode) ?? []).length, 0)
+              assert.strictEqual((fake.incoming.get(fake.musicNode) ?? []).length, 0)
+            }).pipe(Effect.provide(tvLayer))
+          )
+        )
+
+        assert.strictEqual(getUserMediaCalls, 1)
+        assert.strictEqual(stoppedTracks, 1)
+      })
+    )
+  )
 })

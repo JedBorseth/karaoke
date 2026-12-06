@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect"
 import { KeyValueStore } from "effect/persistence"
 
 export const micSettingsKey = "karaoke.mics.v1"
+export const micMonitoringKey = "karaoke.mics.monitoring.v1"
 
 export const MicId = Schema.Literals(["mic1", "mic2"])
 export type MicId = typeof MicId.Type
@@ -10,10 +11,10 @@ export const InputMode = Schema.Literals(["separate", "stereo-interface"])
 export type InputMode = typeof InputMode.Type
 
 /**
- * Persisted microphone routing and mixer settings.
+ * Persisted microphone routing and mixer settings shared between `/tv` and `/tv/mics`.
  *
- * Live monitoring on/off is intentionally excluded so every visit starts with
- * monitoring OFF to avoid acoustic feedback.
+ * Whether live monitoring was left enabled is stored separately under
+ * `micMonitoringKey` (defaulting to `false` to avoid unexpected feedback).
  */
 export const MicSettings = Schema.Struct({
   inputMode: InputMode,
@@ -113,4 +114,43 @@ export const persistMicSettings = (settings: MicSettings): Effect.Effect<void, n
   Effect.gen(function* () {
     const store = yield* KeyValueStore.KeyValueStore
     yield* store.set(micSettingsKey, serializeMicSettings(settings))
+  }).pipe(Effect.ignore)
+
+export const parseMicMonitoring = (raw: string | null | undefined): boolean => raw === "on"
+
+/** Direct localStorage reader for whether live monitoring was left enabled. */
+export const loadMicMonitoringFromLocalStorage = (storage?: Pick<Storage, "getItem">): boolean => {
+  try {
+    const target = storage ?? globalThis.localStorage
+    if (target === undefined) return false
+    return parseMicMonitoring(target.getItem(micMonitoringKey))
+  } catch {
+    return false
+  }
+}
+
+/** Direct localStorage writer for whether live monitoring was left enabled. */
+export const saveMicMonitoringToLocalStorage = (enabled: boolean, storage?: Pick<Storage, "setItem">): boolean => {
+  try {
+    const target = storage ?? globalThis.localStorage
+    if (target === undefined) return false
+    target.setItem(micMonitoringKey, enabled ? "on" : "off")
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Reads whether live mic monitoring was left enabled. Defaults to `false` to prevent feedback. */
+export const storedMicMonitoring: Effect.Effect<boolean, never, KeyValueStore.KeyValueStore> = Effect.gen(function* () {
+  const store = yield* KeyValueStore.KeyValueStore
+  const raw = yield* store.get(micMonitoringKey)
+  return parseMicMonitoring(raw)
+}).pipe(Effect.orElseSucceed(() => false))
+
+/** Remembers whether live mic monitoring was left enabled. Best effort: storage may be disabled. */
+export const persistMicMonitoring = (enabled: boolean): Effect.Effect<void, never, KeyValueStore.KeyValueStore> =>
+  Effect.gen(function* () {
+    const store = yield* KeyValueStore.KeyValueStore
+    yield* store.set(micMonitoringKey, enabled ? "on" : "off")
   }).pipe(Effect.ignore)

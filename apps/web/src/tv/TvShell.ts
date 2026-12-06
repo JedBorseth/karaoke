@@ -22,10 +22,12 @@ import { SongChart, type SongChartError } from "../queries/SongChart.ts"
 import { SongLyrics, type SongLyricsError } from "../queries/SongLyrics.ts"
 import { AppRoute } from "../routes.ts"
 import { KaraokeApi } from "../services/KaraokeApi.ts"
+import { MicInputFromEngine } from "./audio/AudioEngine.ts"
 import { AdjustAvOffset, PlaybackLive, PlaybackStatus, UnlockAudio } from "./audio/Playback.ts"
 import { FollowSongClock } from "./FollowSongClock.ts"
 import { QrCode } from "./QrCode.ts"
 import { cueDeps, cueFromDeps, cueOf, StageDirector } from "./StagePlayback.ts"
+import { TvMicPanel } from "./TvMicPanel.ts"
 import { TvVisuals } from "./visuals/TvVisuals.ts"
 
 /** How many singers after the current one fit on screen. */
@@ -405,6 +407,7 @@ export const TvShellNoDeps = Html.component({
           .children(LyricsPanel(h, { entry: current, lyrics: h.queries.lyrics, chart: h.queries.chart, status }))
       ),
       Join(h, h.props.joinUrl),
+      TvMicPanel(h, {}),
       model.showingOffset &&
         status !== undefined &&
         h.p
@@ -415,12 +418,21 @@ export const TvShellNoDeps = Html.component({
   }
 })
 
+/**
+ * Shared TV audio layer: one `AudioEngine` driving playback status,
+ * `StageDirector`, and `MicInput` (wired via `AudioOutputFromEngine` into the
+ * engine's `master` bus alongside, not through, the `music` bus's loudness gain).
+ */
+export const tvAudioLayer = Layer.mergeAll(StageDirector.layerAudioEngine, MicInputFromEngine).pipe(
+  Layer.provideMerge(PlaybackLive)
+)
+
 export const TvShell = TvShellNoDeps.pipe(
   Component.provide(
     Layer.mergeAll(LiveQueue.layer, SongLyrics.layer, SongChart.layer, SendPlayerReport.layer).pipe(
       Layer.provide(KaraokeApi.layerHttp),
-      // One AudioEngine for the playback status and the stage's director.
-      Layer.merge(StageDirector.layerAudioEngine.pipe(Layer.provideMerge(PlaybackLive)))
+      // One AudioEngine for playback status, the stage's director, and live mics.
+      Layer.merge(tvAudioLayer)
     )
   )
 )
