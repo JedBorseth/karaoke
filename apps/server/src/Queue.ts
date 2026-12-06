@@ -1,18 +1,20 @@
 import type { SongNotFound } from "@karaoke/api"
 import { type Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound } from "@karaoke/api"
-import { Context, DateTime, Effect, Layer, PubSub, Stream } from "effect"
+import { Context, DateTime, Effect, Layer, Stream, SubscriptionRef } from "effect"
 import { Songs } from "./Songs.ts"
 
 export class Queue extends Context.Service<
   Queue,
   {
     list: Effect.Effect<ReadonlyArray<QueueEntry>>
+    /** The whole queue after every change. Subscribers get changes made after they subscribe. */
+    changes: Stream.Stream<ReadonlyArray<QueueEntry>>
+    /** The current queue, then the whole queue again after every change. */
+    watch: Stream.Stream<ReadonlyArray<QueueEntry>>
     enqueue(input: Enqueue): Effect.Effect<QueueEntry, SongNotFound>
     /** Pop the next singer off the front of the queue. */
     next: Effect.Effect<QueueEntry, QueueEmpty>
     remove(id: QueueEntryId): Effect.Effect<void, QueueEntryNotFound>
-    /** The whole queue after every change. Subscribers get changes made after they subscribe. */
-    changes: Stream.Stream<ReadonlyArray<QueueEntry>>
   }
 >()("karaoke/Queue") {
   /** In-memory, single-room queue. */
@@ -20,12 +22,14 @@ export class Queue extends Context.Service<
     Queue,
     Effect.gen(function* () {
       const songs = yield* Songs
-      let entries: Array<QueueEntry> = []
-      const changed = yield* PubSub.sliding<ReadonlyArray<QueueEntry>>(1)
-      const publish = Effect.suspend(() => PubSub.publish(changed, entries))
+      const entries = yield* SubscriptionRef.make<ReadonlyArray<QueueEntry>>([])
 
       return Queue.of({
-        list: Effect.sync(() => entries),
+        list: SubscriptionRef.get(entries),
+        // `SubscriptionRef.changes` reads the current value and subscribes in
+        // one step, so no change slips between the two.
+        changes: SubscriptionRef.changes(entries).pipe(Stream.drop(1)),
+        watch: SubscriptionRef.changes(entries),
         enqueue: Effect.fn("Queue.enqueue")(function* (input) {
           const song = yield* songs.getById(input.songId)
           const entry = new QueueEntry({
@@ -34,22 +38,18 @@ export class Queue extends Context.Service<
             song,
             queuedAt: yield* DateTime.now
           })
-          entries = [...entries, entry]
-          yield* publish
+          yield* SubscriptionRef.update(entries, (current) => [...current, entry])
           return entry
         }),
-        next: Effect.suspend(() => {
-          const [head, ...rest] = entries
-          if (head === undefined) return Effect.fail(new QueueEmpty())
-          entries = rest
-          return Effect.as(publish, head)
-        }),
-        remove: Effect.fn("Queue.remove")(function* (id) {
-          if (!entries.some((e) => e.id === id)) return yield* new QueueEntryNotFound({ id })
-          entries = entries.filter((e) => e.id !== id)
-          yield* publish
-        }),
-        changes: Stream.fromPubSub(changed)
+        next: SubscriptionRef.modifyEffect(entries, ([head, ...rest]) =>
+          head === undefined ? Effect.fail(new QueueEmpty()) : Effect.succeed([head, rest] as const)
+        ),
+        remove: (id) =>
+          SubscriptionRef.modifyEffect(entries, (current) =>
+            current.some((e) => e.id === id)
+              ? Effect.succeed([undefined, current.filter((e) => e.id !== id)] as const)
+              : Effect.fail(new QueueEntryNotFound({ id }))
+          )
       })
     })
   )

@@ -43,6 +43,8 @@ jobs:
         run: pnpm typecheck
       - name: Tests
         run: pnpm test
+      - name: Build web app
+        run: pnpm build
 
   # Boots the real Node server and hits it over HTTP, catching startup and
   # wiring problems the in-memory tests can't.

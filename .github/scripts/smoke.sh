@@ -44,3 +44,20 @@ expect GET /openapi.json 200
 expect GET /docs 200
 expect GET /audio/bad 400
 expect GET /audio/dQw4w9WgXcQ 502
+
+# The queue's server-sent events: the current (empty) queue arrives at once.
+events="$(curl -s -N --max-time 2 -H 'accept: text/event-stream' "$base/queue/events" || true)"
+grep -q '^data: \[\]' <<<"$events" || fail "GET /queue/events sent no initial queue event: $events"
+echo "ok  GET /queue/events -> initial queue event"
+
+# Once the web app is built (`pnpm build`), the server serves it too.
+if [[ -f apps/web/dist/index.html ]]; then
+  for page in / /tv; do
+    body="$(curl -fs -H 'accept: text/html' "$base$page")" || fail "GET $page failed"
+    grep -q '<div id="app">' <<<"$body" || fail "GET $page did not return the web app"
+    echo "ok  GET $page -> web app"
+  done
+  expect GET /songs 200
+else
+  echo "skip web app pages (apps/web/dist not built)"
+fi

@@ -1,0 +1,32 @@
+{
+  "name": "@karaoke/web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@effect/ui": "https://pkg.pr.new/Effect-TS/ui/@effect/ui@9a74c827",
+    "@effect/ui-kit": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-kit@9a74c827",
+    "@karaoke/api": "workspace:*",
+    "effect": "catalog:",
+    "lean-qr": "2.7.4"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "catalog:",
+    "@effect/ui-devtools": "https://pkg.pr.new/Effect-TS/ui/@effect/ui-devtools@9a74c827",
+    "@effect/vitest": "catalog:",
+    "@karaoke/server": "workspace:*",
+    "@tailwindcss/vite": "4.3.5",
+    "@types/node": "^26.6.11",
+    "tailwindcss": "4.3.5",
+    "typescript": "catalog:",
+    "vite": "8.4.1",
+    "vitest": "catalog:"
+  }
+}

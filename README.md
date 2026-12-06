@@ -1,6 +1,14 @@
 # karaoke
 
-Karaoke app. Backend is an [Effect](https://effect.website) v4 `HttpApi` running on Node.
+Karaoke app. Backend is an [Effect](https://effect.website) v4 `HttpApi` running on Node;
+frontend is one web app built with [Effect UI](https://github.com/Effect-TS/ui) with two faces:
+
+- **TV** (`/tv`): full-screen view for a browser on the machine attached to the TV.
+  Shows who's singing, who's up next, a QR code to join, and the lyrics.
+- **Phone** (`/`, opened from the QR code): pick a name, search songs, get in line,
+  and see your place in the queue.
+
+The queue is live on both: the server pushes it over server-sent events.
 
 ## Getting started
 
@@ -8,10 +16,34 @@ Requires Node 24+ (runs TypeScript directly) and pnpm.
 
 ```sh
 pnpm install
-pnpm dev          # http://localhost:3000 (PORT env var to override)
-pnpm check        # typecheck + Biome lint/format + Vitest
+pnpm dev          # API on :3000 (PORT to override) + web app on :5173
+pnpm check        # typecheck + Biome lint/format + Vitest, every package
+pnpm build        # build the web app into apps/web/dist
+pnpm start        # API + built web app, all on :3000
 pnpm lint:fix     # apply formatting and safe lint fixes
 ```
+
+### Development
+
+`pnpm dev` starts the API server and the Vite dev server together. Open the
+Vite URL it prints (http://localhost:5173 unless that port is taken):
+
+- TV: http://localhost:5173/tv
+- Phone: http://localhost:5173/, or scan the QR code on the TV page
+
+Vite listens on the LAN, so phones on the same network can open it. It
+proxies the API paths (every path in the `Api` contract, plus `/audio`,
+`/docs` and `/openapi.json`) to the API server.
+
+### On the TV
+
+`pnpm build && pnpm start` serves the built web app and the API from one port.
+Open `/tv` full screen on the TV machine, e.g.
+`chromium --kiosk http://localhost:3000/tv`.
+
+The QR code points phones at the TV page's own origin. When the TV loads the
+page from `localhost`, phones can't reach that, so pass the machine's LAN
+address: `/tv?join=http://192.168.1.20:3000` (the page warns until you do).
 
 - API docs (Scalar): http://localhost:3000/docs
 - OpenAPI spec: http://localhost:3000/openapi.json
@@ -24,25 +56,38 @@ pnpm workspace:
 packages/api/   @karaoke/api: the HttpApi contract, schemas and errors,
                 shared by the server and every client
 apps/server/    @karaoke/server: Effect services (Songs, Queue), HTTP handlers,
-                Node entrypoint (src/main.ts) and HttpApi tests (test/)
+                Node entrypoint (src/main.ts) and HttpApi tests (test/).
+                Serves apps/web/dist too once it's built.
   src/audio/    YouTube audio: yt-dlp resolution, the download cache,
                 queue prefetching and GET /audio/:videoId
+apps/web/       @karaoke/web: Effect UI + Vite + Tailwind web app.
+                src/phone/ phone remote, src/tv/ TV view (its own lazy chunk),
+                src/queries/ data (LiveQueue follows the SSE stream),
+                src/services/KaraokeApi.ts typed client over the Api contract.
+                Tests (*.test.ts) run headless in Node with Effect UI's
+                Story/HtmlScene/HtmlPlay; App.play.test.ts drives the whole
+                app against the real server handlers in process.
 scripts/systemd/  user units for this server's helpers (PO token server)
 ```
 
+Effect UI is a preview and isn't on npm: `@effect/ui`, `@effect/ui-kit` and
+`@effect/ui-devtools` come from `pkg.pr.new` snapshots, all pinned to the same
+commit. Bump them together.
+
 ## Endpoints
 
-| Method | Path              | Description                                   |
-| ------ | ----------------- | --------------------------------------------- |
-| GET    | `/health`         | Health check                                  |
-| GET    | `/songs`          | List songs (`?search=`)                       |
-| GET    | `/songs/:id`      | Get a song                                    |
-| POST   | `/songs`          | Add a song                                    |
-| GET    | `/queue`          | Current singer queue                          |
-| POST   | `/queue`          | Queue a singer + song                         |
-| POST   | `/queue/next`     | Pop the next singer                           |
-| DELETE | `/queue/:id`      | Remove a queue entry                          |
-| GET    | `/audio/:videoId` | A song's audio (AAC in MP4), with byte ranges |
+| Method | Path              | Description                                                  |
+| ------ | ----------------- | ------------------------------------------------------------ |
+| GET    | `/health`         | Health check                                                 |
+| GET    | `/songs`          | List songs (`?search=`)                                      |
+| GET    | `/songs/:id`      | Get a song                                                   |
+| POST   | `/songs`          | Add a song                                                   |
+| GET    | `/queue`          | Current singer queue                                         |
+| GET    | `/queue/events`   | Queue as server-sent events (on connect and on every change) |
+| POST   | `/queue`          | Queue a singer + song                                        |
+| POST   | `/queue/next`     | Pop the next singer                                          |
+| DELETE | `/queue/:id`      | Remove a queue entry                                         |
+| GET    | `/audio/:videoId` | A song's audio (AAC in MP4), with byte ranges                |
 
 `/audio/:videoId` is a plain router route, not part of the `HttpApi` contract
 (so it isn't in `/openapi.json`): it streams raw bytes and answers 206/416 for
@@ -123,7 +168,7 @@ gh pr create --fill
 gh pr merge --auto --squash
 ```
 
-CI (`.github/workflows/ci.yml`) runs Biome, `tsc`, Vitest, and a smoke test
+CI (`.github/workflows/ci.yml`) runs Biome, `tsc`, Vitest, the web build, and a smoke test
 that boots the real server (`.github/scripts/smoke.sh`). Its final `CI passed`
 job is the only check the ruleset requires, so jobs can be added or renamed
 without touching repo settings.

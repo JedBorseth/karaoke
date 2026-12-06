@@ -31,6 +31,7 @@ const QueueHandlers = HttpApiBuilder.group(
     const queue = yield* Queue
     return handlers.handleAll({
       list: () => queue.list,
+      events: () => Effect.succeed(queue.watch),
       enqueue: ({ payload }) => queue.enqueue(payload),
       next: () => queue.next,
       remove: ({ params }) => queue.remove(params.id)
@@ -44,7 +45,8 @@ const Services = Queue.layerMemory.pipe(Layer.provideMerge(Songs.layerMemory))
 /** Every group's handlers, backed by fresh in-memory services. Tests use this directly. */
 export const ApiHandlers = Layer.mergeAll(SystemHandlers, SongsHandlers, QueueHandlers).pipe(Layer.provide(Services))
 
-const ApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(Layer.provide(ApiHandlers))
+/** The HttpApi routes alone, without docs or audio. Tests use this to serve the API in process. */
+export const ApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(Layer.provide(ApiHandlers))
 
 const DocsRoute = HttpApiScalar.layer(Api, { path: "/docs" })
 

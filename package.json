@@ -2,9 +2,11 @@
   "name": "karaoke",
   "private": true,
   "type": "module",
-  "description": "Karaoke app — Effect HTTP API",
+  "description": "Karaoke app: Effect HTTP API and an Effect UI web app",
   "scripts": {
-    "dev": "pnpm --filter @karaoke/server dev",
+    "dev": "pnpm --parallel --filter @karaoke/server --filter @karaoke/web dev",
+    "build": "pnpm -r build",
+    "start": "pnpm --filter @karaoke/server start",
     "typecheck": "pnpm -r typecheck",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
