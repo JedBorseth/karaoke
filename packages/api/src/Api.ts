@@ -3,6 +3,7 @@
 
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
+import { LyricsApi } from "./Lyrics.ts"
 import { Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound } from "./Queue.ts"
 import { CatalogUnavailable, SongNotFound } from "./Song.ts"
 import { SongsApi } from "./SongsApi.ts"
@@ -47,4 +48,5 @@ export class Api extends HttpApi.make("karaoke-api")
   .add(SystemApi)
   .add(SongsApi)
   .add(QueueApi)
+  .add(LyricsApi)
   .annotateMerge(OpenApi.annotations({ title: "Karaoke API" })) {}

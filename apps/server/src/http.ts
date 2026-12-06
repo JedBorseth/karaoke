@@ -1,5 +1,6 @@
-import { Api } from "@karaoke/api"
-import { Effect, Layer } from "effect"
+import { Api, LyricsNotFound } from "@karaoke/api"
+import { Effect, Layer, Option } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { HttpApiBuilder, HttpApiScalar } from "effect/http-api"
 import { Loudness } from "./analysis/loudness.ts"
 import { AudioSourceLive } from "./audio/audio.ts"
@@ -8,6 +9,8 @@ import { PrefetcherLive } from "./audio/prefetch.ts"
 import { QueuePrefetchLive } from "./audio/queuePrefetch.ts"
 import { AudioRoutes } from "./audio/routes.ts"
 import { Catalog } from "./catalog/index.ts"
+import { Lrclib, queryOf } from "./lyrics/lrclib.ts"
+import { TimedLyrics, TimedLyricsLive, TimedLyricsMemory } from "./lyrics/service.ts"
 import { Queue } from "./Queue.ts"
 
 const SystemHandlers = HttpApiBuilder.group(Api, "system", (handlers) => handlers.handle("health", () => Effect.void))
@@ -40,13 +43,53 @@ const QueueHandlers = HttpApiBuilder.group(
   })
 )
 
-const AllHandlers = Layer.mergeAll(SystemHandlers, SongsHandlers, QueueHandlers)
+/** Needs `TimedLyrics` and `Catalog`; tests provide their own. */
+export const LyricsHandlers = HttpApiBuilder.group(
+  Api,
+  "lyrics",
+  Effect.fn(function* (handlers) {
+    const lyrics = yield* TimedLyrics
+    const catalog = yield* Catalog
+    // Only LyricsNotFound is a 404; upstream LRCLIB failures and timeouts become 500s.
+    const lookupOrDie = (query: Parameters<typeof lyrics.lookup>[0]) =>
+      lyrics.lookup(query).pipe(
+        Effect.catchTags({
+          LrclibError: Effect.die,
+          TimeoutError: Effect.die
+        })
+      )
+    return handlers.handleAll({
+      lookup: ({ query }) => lookupOrDie(query),
+      getByVideoId: ({ params }) =>
+        Effect.gen(function* () {
+          const song = yield* catalog.getById(params.videoId)
+          const maybeQuery = queryOf(song)
+          if (Option.isNone(maybeQuery)) {
+            return yield* new LyricsNotFound({ title: song.title, artist: song.artists[0]?.name ?? "" })
+          }
+          return yield* lookupOrDie(maybeQuery.value)
+        })
+    })
+  })
+)
+
+const AllHandlers = Layer.mergeAll(SystemHandlers, SongsHandlers, QueueHandlers, LyricsHandlers)
+
+/** No-network, in-memory lyrics stub for tests that don't exercise `/lyrics`. */
+const LyricsStub = TimedLyricsMemory.pipe(
+  Layer.provide(Layer.succeed(Lrclib, { fetchTimedLines: () => Effect.succeed(Option.none()) }))
+)
 
 /**
- * Every group's handlers, backed by an in-memory Queue and requiring a `Catalog`
- * layer so tests can supply an in-memory catalog directly.
+ * Every group's handlers, backed by an in-memory Queue and no-network lyrics
+ * stub, requiring a `Catalog` layer so tests can supply an in-memory catalog directly.
  */
-export const ApiHandlers = AllHandlers.pipe(Layer.provide(Queue.layerMemory))
+export const ApiHandlers = Layer.mergeAll(
+  SystemHandlers,
+  SongsHandlers,
+  QueueHandlers,
+  LyricsHandlers.pipe(Layer.provide(LyricsStub))
+).pipe(Layer.provide(Queue.layerMemory))
 
 /**
  * The HttpApi routes alone, backed by the in-memory catalog, without docs or
@@ -57,7 +100,13 @@ export const ApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json
   Layer.provide(Catalog.layerMemory)
 )
 
-const ServerApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(Layer.provide(AllHandlers))
+/** Real lyrics service: SQLite cache in `KARAOKE_DATA_DIR`, backed by LRCLIB over fetch. */
+const LyricsLive = TimedLyricsLive.pipe(Layer.provide(Lrclib.layer), Layer.provide(FetchHttpClient.layer))
+
+const ServerApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
+  Layer.provide(AllHandlers),
+  Layer.provide(LyricsLive)
+)
 
 const DocsRoute = HttpApiScalar.layer(Api, { path: "/docs" })
 

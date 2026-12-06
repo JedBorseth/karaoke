@@ -18,6 +18,8 @@ from them say so in a header comment.
   tests.
 - `scripts/export-karaoke-model.sh` and `scripts/karaoke/export.py` (HT-Demucs
   vocals specialist ONNX export and verification).
+- `packages/api/src/Lyrics.ts`, `apps/server/src/lyrics/` (LRC + enhanced word
+  timing parser, LRCLIB lookup and SQLite lyrics cache) and their tests.
 
 ```
 MIT License
