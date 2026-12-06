@@ -1,15 +1,37 @@
 import { assert, layer } from "@effect/vitest"
-import { Api, QueueEntryId, SongId } from "@karaoke/api"
+import { Api, CatalogUnavailable, QueueEntryId, Song, SongId } from "@karaoke/api"
 import { Effect, Layer, Queue, Stream } from "effect"
 import { HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
+import { Catalog, SEED_SONGS } from "../src/catalog/index.ts"
 import { ApiHandlers } from "../src/http.ts"
 
 // A typed client wired straight to the handlers: same encoding, routing and
-// decoding as the real server, without opening a port.
+// decoding as the real server, without opening a port or hitting the network.
 const makeClient = HttpApiTest.groups(Api, ["system", "songs", "queue"])
 
-const TestLayer = Layer.mergeAll(ApiHandlers, HttpServer.layerServices)
+const TestSongs: ReadonlyArray<Song> = [
+  ...SEED_SONGS,
+  new Song({
+    videoId: SongId.make("karaoke1234"),
+    title: "Bohemian Rhapsody (Karaoke Version)",
+    artists: [{ name: "Sing King" }],
+    album: { name: "Karaoke Hits" },
+    durationSeconds: 355
+  }),
+  new Song({
+    videoId: SongId.make("taylor12345"),
+    title: "Love Story (Taylor's Version)",
+    artists: [{ name: "Taylor Swift", id: "UCPC0L1d253x-KuMNwa05TpA" }],
+    album: { name: "Fearless (Taylor's Version)" },
+    durationSeconds: 235
+  })
+]
+
+const TestLayer = Layer.mergeAll(
+  ApiHandlers.pipe(Layer.provide(Catalog.makeMemoryLayer(TestSongs))),
+  HttpServer.layerServices
+)
 
 layer(TestLayer)("Karaoke API", (it) => {
   it.effect("reports healthy", () =>
@@ -19,24 +41,62 @@ layer(TestLayer)("Karaoke API", (it) => {
     })
   )
 
-  it.effect("creates, fetches and searches songs", () =>
+  it.effect("lists seed songs on empty search and fetches songs by videoId", () =>
     Effect.gen(function* () {
       const client = yield* makeClient
-      const created = yield* client.songs.create({
-        payload: { title: "Africa", artist: "Toto", durationSeconds: 295 }
-      })
-      const fetched = yield* client.songs.getById({ params: { id: created.id } })
-      assert.deepStrictEqual(fetched, created)
+      const songs = yield* client.songs.list({ query: {} })
+      assert.isAtLeast(songs.length, SEED_SONGS.length)
 
-      const found = yield* client.songs.list({ query: { search: "toto" } })
+      const bohemian = songs.find((song) => song.videoId === SongId.make("fJ9rUzIMcZQ"))
+      assert.isDefined(bohemian)
+      assert.strictEqual(bohemian.title, "Bohemian Rhapsody")
+      assert.strictEqual(bohemian.artists[0]?.name, "Queen")
+
+      const fetched = yield* client.songs.getById({ params: { id: bohemian.videoId } })
+      assert.deepStrictEqual(fetched, bohemian)
+    })
+  )
+
+  it.effect("searches songs, drops karaoke versions unless asked, and keeps Taylor's Version", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+
+      const found = yield* client.songs.list({ query: { search: "bohemian rhapsody" } })
       assert.deepStrictEqual(
-        found.map((s) => s.id),
-        [created.id]
+        found.map((song) => song.videoId),
+        [SongId.make("fJ9rUzIMcZQ")]
+      )
+
+      const explicitlyAsked = yield* client.songs.list({ query: { search: "bohemian rhapsody karaoke" } })
+      assert.deepStrictEqual(
+        explicitlyAsked.map((song) => song.videoId),
+        [SongId.make("karaoke1234")]
+      )
+
+      const taylor = yield* client.songs.list({ query: { search: "love story" } })
+      assert.deepStrictEqual(
+        taylor.map((song) => song.videoId),
+        [SongId.make("taylor12345")]
       )
     })
   )
 
-  it.effect("returns SongNotFound for an unknown song", () =>
+  it.effect("returns search suggestions without colliding with /songs/:id", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+
+      const suggestions = yield* client.songs.suggestions({ query: { q: "boh" } })
+      assert.deepStrictEqual(suggestions, ["Bohemian Rhapsody"])
+
+      const empty = yield* client.songs.suggestions({ query: { q: "" } })
+      assert.deepStrictEqual(empty, [])
+
+      const omitted = yield* client.songs.suggestions({ query: {} })
+      assert.deepStrictEqual(omitted, [])
+    })
+  )
+
+  it.effect("returns SongNotFound for an unknown videoId", () =>
     Effect.gen(function* () {
       const client = yield* makeClient
       const error = yield* client.songs.getById({ params: { id: SongId.make("missing") } }).pipe(Effect.flip)
@@ -51,12 +111,12 @@ layer(TestLayer)("Karaoke API", (it) => {
       assert.isDefined(first)
       assert.isDefined(second)
 
-      yield* client.queue.enqueue({ payload: { singer: "Jed", songId: first.id } })
-      yield* client.queue.enqueue({ payload: { singer: "Josh", songId: second.id } })
+      yield* client.queue.enqueue({ payload: { singer: "Jed", songId: first.videoId } })
+      yield* client.queue.enqueue({ payload: { singer: "Josh", songId: second.videoId } })
 
       const next = yield* client.queue.next()
       assert.strictEqual(next.singer, "Jed")
-      assert.strictEqual(next.song.id, first.id)
+      assert.strictEqual(next.song.videoId, first.videoId)
 
       const remaining = yield* client.queue.list()
       assert.deepStrictEqual(
@@ -90,7 +150,7 @@ layer(TestLayer)("Karaoke API", (it) => {
       const client = yield* makeClient
       const [song] = yield* client.songs.list({ query: {} })
       assert.isDefined(song)
-      yield* client.queue.enqueue({ payload: { singer: "Jed", songId: song.id } })
+      yield* client.queue.enqueue({ payload: { singer: "Jed", songId: song.videoId } })
 
       // Read events one at a time, so each change happens after the stream is open.
       const events = yield* client.queue.events()
@@ -107,7 +167,7 @@ layer(TestLayer)("Karaoke API", (it) => {
       const nextEvent = Queue.take(received)
 
       assert.deepStrictEqual(yield* nextEvent, ["Jed"])
-      yield* client.queue.enqueue({ payload: { singer: "Josh", songId: song.id } })
+      yield* client.queue.enqueue({ payload: { singer: "Josh", songId: song.videoId } })
       assert.deepStrictEqual(yield* nextEvent, ["Jed", "Josh"])
       yield* client.queue.next()
       assert.deepStrictEqual(yield* nextEvent, ["Josh"])
@@ -133,9 +193,42 @@ layer(TestLayer)("Karaoke API", (it) => {
       yield* client.queue.remove({ params: { id: QueueEntryId.make("missing") } }).pipe(Effect.flip)
       const [song] = yield* client.songs.list({ query: {} })
       assert.isDefined(song)
-      yield* client.queue.enqueue({ payload: { singer: "Jed", songId: song.id } })
+      yield* client.queue.enqueue({ payload: { singer: "Jed", songId: song.videoId } })
       // The next event is the enqueue: the failures sent nothing.
       assert.strictEqual(yield* Queue.take(received), 1)
+    })
+  )
+})
+
+const FailingCatalogLayer = Layer.succeed(
+  Catalog,
+  Catalog.of({
+    search: () => Effect.fail(new CatalogUnavailable({ message: "upstream down" })),
+    suggestions: () => Effect.fail(new CatalogUnavailable({ message: "upstream down" })),
+    getById: () => Effect.fail(new CatalogUnavailable({ message: "upstream down" }))
+  })
+)
+
+const FailingTestLayer = Layer.mergeAll(ApiHandlers.pipe(Layer.provide(FailingCatalogLayer)), HttpServer.layerServices)
+
+layer(FailingTestLayer)("Karaoke API upstream errors", (it) => {
+  it.effect("propagates CatalogUnavailable from search, suggestions, getById, and enqueue", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+
+      const searchErr = yield* client.songs.list({ query: { search: "queen" } }).pipe(Effect.flip)
+      assert.strictEqual(searchErr._tag, "CatalogUnavailable")
+
+      const suggestErr = yield* client.songs.suggestions({ query: { q: "queen" } }).pipe(Effect.flip)
+      assert.strictEqual(suggestErr._tag, "CatalogUnavailable")
+
+      const getErr = yield* client.songs.getById({ params: { id: SongId.make("fJ9rUzIMcZQ") } }).pipe(Effect.flip)
+      assert.strictEqual(getErr._tag, "CatalogUnavailable")
+
+      const enqueueErr = yield* client.queue
+        .enqueue({ payload: { singer: "Jed", songId: SongId.make("fJ9rUzIMcZQ") } })
+        .pipe(Effect.flip)
+      assert.strictEqual(enqueueErr._tag, "CatalogUnavailable")
     })
   )
 })

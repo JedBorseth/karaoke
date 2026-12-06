@@ -7,9 +7,10 @@ base="http://127.0.0.1:${port}"
 log="$(mktemp)"
 data="$(mktemp -d)"
 
-# No yt-dlp here: the server must still start, and audio requests must fail
-# with a clear error instead of crashing it.
-PORT="$port" KARAOKE_DATA_DIR="$data" YTDLP_PATH=/nonexistent/yt-dlp node apps/server/src/main.ts >"$log" 2>&1 &
+# Offline smoke run: in-memory catalog and no yt-dlp. The server must still
+# start, catalog routes answer from seed data, and audio requests fail with
+# a clear 502 instead of crashing the server.
+KARAOKE_CATALOG=memory PORT="$port" KARAOKE_DATA_DIR="$data" YTDLP_PATH=/nonexistent/yt-dlp node apps/server/src/main.ts >"$log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$data"' EXIT
 
@@ -37,6 +38,8 @@ expect() {
 
 expect GET /health 204
 expect GET /songs 200
+expect GET '/songs?search=queen' 200
+expect GET '/songs/suggestions?q=boh' 200
 expect GET /songs/missing 404
 expect GET /queue 200
 expect POST /queue/next 409

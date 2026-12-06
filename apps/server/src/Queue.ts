@@ -1,7 +1,7 @@
-import type { SongNotFound } from "@karaoke/api"
+import type { CatalogUnavailable, SongNotFound } from "@karaoke/api"
 import { type Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound } from "@karaoke/api"
 import { Context, DateTime, Effect, Layer, Stream, SubscriptionRef } from "effect"
-import { Songs } from "./Songs.ts"
+import { Catalog } from "./catalog/index.ts"
 
 export class Queue extends Context.Service<
   Queue,
@@ -11,7 +11,7 @@ export class Queue extends Context.Service<
     changes: Stream.Stream<ReadonlyArray<QueueEntry>>
     /** The current queue, then the whole queue again after every change. */
     watch: Stream.Stream<ReadonlyArray<QueueEntry>>
-    enqueue(input: Enqueue): Effect.Effect<QueueEntry, SongNotFound>
+    enqueue(input: Enqueue): Effect.Effect<QueueEntry, SongNotFound | CatalogUnavailable>
     /** Pop the next singer off the front of the queue. */
     next: Effect.Effect<QueueEntry, QueueEmpty>
     remove(id: QueueEntryId): Effect.Effect<void, QueueEntryNotFound>
@@ -21,7 +21,7 @@ export class Queue extends Context.Service<
   static readonly layerMemory = Layer.effect(
     Queue,
     Effect.gen(function* () {
-      const songs = yield* Songs
+      const catalog = yield* Catalog
       const entries = yield* SubscriptionRef.make<ReadonlyArray<QueueEntry>>([])
 
       return Queue.of({
@@ -31,7 +31,7 @@ export class Queue extends Context.Service<
         changes: SubscriptionRef.changes(entries).pipe(Stream.drop(1)),
         watch: SubscriptionRef.changes(entries),
         enqueue: Effect.fn("Queue.enqueue")(function* (input) {
-          const song = yield* songs.getById(input.songId)
+          const song = yield* catalog.getById(input.songId)
           const entry = new QueueEntry({
             id: QueueEntryId.make(crypto.randomUUID()),
             singer: input.singer,

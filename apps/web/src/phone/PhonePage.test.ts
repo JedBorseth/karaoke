@@ -17,13 +17,13 @@ describe("PhonePage", () => {
     Effect.gen(function* () {
       const s = yield* Story.make(PhonePageNoDeps, { initialSinger: "" })
       s.loaded("songs", [africa]).loaded("queue", [])
-      s.send(PhonePageMessage.ClickedAddSong({ songId: africa.id, title: africa.title }))
+      s.send(PhonePageMessage.ClickedAddSong({ songId: africa.videoId, title: africa.title }))
       assert.deepStrictEqual(s.model.notice, { tone: "error", text: "Enter your name first." })
       s.send(PhonePageMessage.UpdatedSinger({ name: "  Jed  " }))
-        .send(PhonePageMessage.ClickedAddSong({ songId: africa.id, title: africa.title }))
+        .send(PhonePageMessage.ClickedAddSong({ songId: africa.videoId, title: africa.title }))
         .expectExact(EnqueueSong, SaveSingerName)
       // The name is trimmed for the queue and for the next visit.
-      assert.deepStrictEqual(s.pending[0]?.command.args, { singer: "Jed", songId: africa.id })
+      assert.deepStrictEqual(s.pending[0]?.command.args, { singer: "Jed", songId: africa.videoId })
       assert.deepStrictEqual(s.pending[1]?.command.args, { name: "Jed" })
       assert.isNull(s.model.notice)
       s.resolve(SaveSingerName, Component.noop).resolve(
