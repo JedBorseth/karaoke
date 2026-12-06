@@ -62,10 +62,11 @@ packages/api/     @karaoke/api: the HttpApi contract, schemas and errors,
 apps/server/      @karaoke/server: Effect services (Catalog, Queue), HTTP handlers,
                   Node entrypoint (src/main.ts) and tests (test/).
                   Serves apps/web/dist too once it's built.
+  src/analysis/   EBU R128 loudness measurement via ffmpeg (`ebur128`) and gain calculation
   src/catalog/    YouTube Music catalog search, suggestions, videoId lookup,
                   and karaoke version filtering
   src/audio/      YouTube audio: yt-dlp resolution, the download cache,
-                  queue prefetching and GET /audio/:videoId
+                  queue prefetching, GET /audio/:videoId and GET /audio/:videoId/loudness
 apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
                   src/phone/ phone remote, src/tv/ TV view (its own lazy chunk),
                   src/queries/ data (LiveQueue follows the SSE stream),
@@ -83,18 +84,19 @@ commit. Bump them together.
 
 ## Endpoints
 
-| Method | Path                 | Description                                                  |
-| ------ | -------------------- | ------------------------------------------------------------ |
-| GET    | `/health`            | Health check                                                 |
-| GET    | `/songs`             | Search catalog songs (`?search=`)                            |
-| GET    | `/songs/suggestions` | Type-ahead search suggestions (`?q=`)                        |
-| GET    | `/songs/:id`         | Get a song by YouTube video ID                               |
-| GET    | `/queue`             | Current singer queue                                         |
-| GET    | `/queue/events`      | Queue as server-sent events (on connect and on every change) |
-| POST   | `/queue`             | Queue a singer + song                                        |
-| POST   | `/queue/next`        | Pop the next singer                                          |
-| DELETE | `/queue/:id`         | Remove a queue entry                                         |
-| GET    | `/audio/:videoId`    | A song's audio (AAC in MP4), with byte ranges                |
+| Method | Path                       | Description                                                  |
+| ------ | -------------------------- | ------------------------------------------------------------ |
+| GET    | `/health`                  | Health check                                                 |
+| GET    | `/songs`                   | Search catalog songs (`?search=`)                            |
+| GET    | `/songs/suggestions`       | Type-ahead search suggestions (`?q=`)                        |
+| GET    | `/songs/:id`               | Get a song by YouTube video ID                               |
+| GET    | `/queue`                   | Current singer queue                                         |
+| GET    | `/queue/events`            | Queue as server-sent events (on connect and on every change) |
+| POST   | `/queue`                   | Queue a singer + song                                        |
+| POST   | `/queue/next`              | Pop the next singer                                          |
+| DELETE | `/queue/:id`               | Remove a queue entry                                         |
+| GET    | `/audio/:videoId`          | A song's audio (AAC in MP4), with byte ranges                |
+| GET    | `/audio/:videoId/loudness` | A song's EBU R128 loudness and playback gain (`Loudness`)    |
 
 `/audio/:videoId` is a plain router route, not part of the `HttpApi` contract
 (so it isn't in `/openapi.json`): it streams raw bytes and answers 206/416 for
@@ -154,6 +156,7 @@ token server is unauthenticated, so keep it that way.
 | `KARAOKE_CATALOG`       | `youtube` | Catalog backend: `youtube` (YouTube Music) or `memory` (offline seed)    |
 | `YTDLP_PATH`            | `yt-dlp`  | yt-dlp executable                                                        |
 | `YTDLP_JS_RUNTIME`      | `node`    | JS runtime yt-dlp uses for YouTube's challenges (`--js-runtimes`)        |
+| `FFMPEG_PATH`           | `ffmpeg`  | ffmpeg executable used for EBU R128 loudness measurement                 |
 | `KARAOKE_DATA_DIR`      | `./data`  | Server data; audio is cached in `<data>/audio` (git-ignored)             |
 | `AUDIO_CACHE_MAX_BYTES` | 1 GiB     | Audio cache size; least recently used songs go first, queued songs never |
 

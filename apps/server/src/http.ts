@@ -1,6 +1,7 @@
 import { Api } from "@karaoke/api"
 import { Effect, Layer } from "effect"
 import { HttpApiBuilder, HttpApiScalar } from "effect/http-api"
+import { Loudness } from "./analysis/loudness.ts"
 import { AudioSourceLive } from "./audio/audio.ts"
 import { AudioStoreLive } from "./audio/audioStore.ts"
 import { PrefetcherLive } from "./audio/prefetch.ts"
@@ -66,8 +67,11 @@ const DocsRoute = HttpApiScalar.layer(Api, { path: "/docs" })
  */
 const AudioLive = PrefetcherLive.pipe(Layer.provideMerge(AudioStoreLive), Layer.provideMerge(AudioSourceLive))
 
-/** `/audio/:videoId` is a plain router route, outside the HttpApi contract (see audio/routes.ts). */
-const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(Layer.provide(AudioLive))
+/** `/audio/:videoId` and `/audio/:videoId/loudness` are plain router routes, outside the HttpApi contract (see audio/routes.ts). */
+const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(
+  Layer.provide(AudioLive),
+  Layer.provide(Loudness.layer)
+)
 
 /**
  * Full server routes. Shares one `Queue.layerMemory` across the HTTP handlers

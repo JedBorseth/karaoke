@@ -11,6 +11,8 @@ from them say so in a header comment.
   suggestions, ranking, and version filtering) and its tests.
 - `apps/server/src/audio/` (yt-dlp audio resolution, the download cache,
   serve-while-downloading, prefetching and byte-range serving) and their tests.
+- `apps/server/src/analysis/` (EBU R128 loudness parsing, gain calculation and
+  ffmpeg measurement) and its tests.
 
 ```
 MIT License
@@ -45,3 +47,5 @@ their code is included here.
 - [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider):
   GPL-3.0. Installed separately as a yt-dlp plugin and a local token server
   (`scripts/systemd/karaoke-pot.service`).
+- [FFmpeg](https://ffmpeg.org/): LGPL-2.1+ / GPL-2.0+. Used as a subprocess to
+  measure track loudness (`ebur128`).
