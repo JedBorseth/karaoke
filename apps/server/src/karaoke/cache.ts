@@ -6,7 +6,7 @@ import { Array as Arr, Effect, type FileSystem, Option, Order, type Path, Schema
  * Karaoke tracks on disk: a folder per song, `<videoId>/`, holding
  * `instrumental.m4a`, `vocals.m4a`, the vocals' pitch track (`pitch.json`),
  * and `track.json`, written last, so a folder is a track only once it has
- * it. A track being made goes in `<videoId>.part/` and becomes `<videoId>/`
+ * it. The song's chart (`chart.json`) is added to a made track's folder. A track being made goes in `<videoId>.part/` and becomes `<videoId>/`
  * in one rename. The folders are kept under a size cap, the least recently
  * used dropped first (`track.json`'s modification time marks the last use),
  * and songs still in the queue are never dropped.
@@ -88,6 +88,10 @@ export interface KaraokeCache {
   readonly isReady: (videoId: string) => Effect.Effect<boolean>
   /** A made track's file, marking the track used. */
   readonly file: (videoId: string, part: KaraokePart) => Effect.Effect<Option.Option<TrackFile>>
+  /** A text file in a made track's folder (`pitch.json`, `chart.json`), when the track and the file are there. */
+  readonly readText: (videoId: string, name: string) => Effect.Effect<Option.Option<string>>
+  /** Writes a text file into a made track's folder whole: written aside, then renamed in. */
+  readonly writeText: (videoId: string, name: string, text: string) => Effect.Effect<void, string>
   /** Makes the track in the song's `.part` folder its track. */
   readonly keep: (videoId: string, madeAt: number, device: string) => Effect.Effect<void, string>
   /** Deletes the song's `.part` folder. */
@@ -125,6 +129,20 @@ export const makeKaraokeCache = (
       yield* touch(videoId)
       return Option.some({ path: filePath, size: Number(maybeInfo.value.size) })
     })
+
+  const readText = (videoId: string, name: string) =>
+    Effect.gen(function* () {
+      if (!(yield* isReady(videoId))) return Option.none<string>()
+      return yield* Effect.option(fs.readFileString(path.join(folder(videoId), name)))
+    })
+
+  const writeText = (videoId: string, name: string, text: string) =>
+    Effect.gen(function* () {
+      const target = path.join(folder(videoId), name)
+      const aside = `${target}${PART_SUFFIX}`
+      yield* fs.writeFileString(aside, text)
+      yield* fs.rename(aside, target)
+    }).pipe(Effect.mapError((error) => error.message))
 
   const dropPart = (videoId: string) => Effect.ignore(fs.remove(partFolder(videoId), { recursive: true }))
 
@@ -178,5 +196,5 @@ export const makeKaraokeCache = (
       yield* fs.rename(partFolder(videoId), folder(videoId))
     }).pipe(Effect.mapError((error) => error.message))
 
-  return { partFolder, isReady, file, keep, dropPart, dropStrays, evict }
+  return { partFolder, isReady, file, readText, writeText, keep, dropPart, dropStrays, evict }
 }

@@ -10,6 +10,7 @@ import { QueuePrefetchLive } from "./audio/queuePrefetch.ts"
 import { AudioRoutes } from "./audio/routes.ts"
 import { Catalog } from "./catalog/index.ts"
 import { Database } from "./db/Database.ts"
+import { ChartLyrics } from "./karaoke/charts.ts"
 import { KaraokeHandlers } from "./karaoke/routes.ts"
 import { KaraokePrep, KaraokePrepLive } from "./karaoke/service.ts"
 import { Lrclib, queryOf } from "./lyrics/lrclib.ts"
@@ -138,10 +139,7 @@ export const ApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json
 /** Real lyrics service: SQLite cache in `KARAOKE_DATA_DIR`, backed by LRCLIB over fetch. */
 const LyricsLive = TimedLyricsLive.pipe(Layer.provide(Lrclib.layer), Layer.provide(FetchHttpClient.layer))
 
-const ServerApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
-  Layer.provide(AllHandlers),
-  Layer.provide(LyricsLive)
-)
+const ServerApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(Layer.provide(AllHandlers))
 
 const DocsRoute = HttpApiScalar.layer(Api, { path: "/docs" })
 
@@ -153,13 +151,13 @@ const PrefetchHooks = Layer.mergeAll(
 
 /**
  * YouTube audio: yt-dlp links, the disk cache and the prefetcher, and the
- * vocal separation of the queue's songs once they are downloaded. Needs the
- * `Queue` and the platform's FileSystem, Path and ChildProcessSpawner
- * (NodeServices).
+ * vocal separation and charting of the queue's songs once they are
+ * downloaded. Needs the `Queue`, `Catalog`, `TimedLyrics` and the platform's
+ * FileSystem, Path and ChildProcessSpawner (NodeServices).
  */
 const AudioLive = PrefetcherLive.pipe(
   Layer.provide(PrefetchHooks),
-  Layer.provideMerge(KaraokePrepLive),
+  Layer.provideMerge(KaraokePrepLive.pipe(Layer.provide(ChartLyrics.layer))),
   Layer.provideMerge(AudioStoreLive),
   Layer.provideMerge(AudioSourceLive)
 )
@@ -168,13 +166,14 @@ const AudioLive = PrefetcherLive.pipe(
 const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(Layer.provide(Loudness.layer))
 
 /**
- * Full server routes. Shares one SQLite-backed `Queue` (in `KARAOKE_DATA_DIR`)
- * and one `KaraokePrep` across the HTTP handlers (and their one `Session`),
- * `QueuePrefetchLive` and vocal separation; requires `Catalog` and Node
- * services.
+ * Full server routes. Shares one SQLite-backed `Queue` (in `KARAOKE_DATA_DIR`),
+ * one `KaraokePrep` and one lyrics cache across the HTTP handlers (and their
+ * one `Session`), `QueuePrefetchLive` and vocal separation; requires
+ * `Catalog` and Node services.
  */
 export const Routes = Layer.mergeAll(ServerApiRoutes, DocsRoute, AudioServing).pipe(
   Layer.provide(AudioLive),
+  Layer.provide(LyricsLive),
   Layer.provide(Queue.layerSqlite),
   Layer.provide(Database.layer)
 )

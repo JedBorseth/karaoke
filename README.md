@@ -52,7 +52,9 @@ The TV plays the song of whoever is at the head of the queue and takes the
 entry out of the queue when the song ends. It plays the backing track from
 `/karaoke/:videoId/instrumental.m4a` when the server has one, else the
 original from `/audio/:videoId`, at the gain from `/audio/:videoId/loudness`.
-The lyrics wipe follows the audio clock. If they run ahead of or behind the
+The lyrics wipe follows the audio clock, word by word as the song's chart
+times them (from its separated vocals) once the server has one, else spread
+over each LRCLIB line. If they run ahead of or behind the
 sound (TV speakers often add 40–150 ms), press `]` or `[` on the TV's keyboard
 to move them 10 ms (`}` / `{` for 50 ms); the TV remembers the offset. If the
 browser holds the sound back until someone interacts with the page, the TV
@@ -111,7 +113,9 @@ apps/server/      @karaoke/server: Effect services (Catalog, Queue, Session), HT
                   service that runs it against the queue (Session.ts)
   src/karaoke/    Vocal separation: HT-Demucs (ONNX) on the GPU or CPU in a child
                   process (runner.ts), STFT, chunk blending, the track cache,
-                  per-song prep status and GET /karaoke/:videoId/*.m4a
+                  per-song prep status and GET /karaoke/:videoId/*.m4a;
+                  the melody chart (chart.ts: notes from the vocals' pitch
+                  track, words timed to them; charts.ts: kept as chart.json)
 apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
                   src/phone/ phone remote, src/tv/ TV view and /tv/mics setup
                   (each its own lazy chunk), src/tv/visuals/ the TV's cover-colored
@@ -158,6 +162,7 @@ commit. Bump them together.
 | GET    | `/audio/:videoId/loudness`           | A song's EBU R128 loudness and playback gain (`Loudness`)                |
 | GET    | `/karaoke/:videoId/instrumental.m4a` | A queued song without its vocals, with byte ranges (404 until ready)     |
 | GET    | `/karaoke/:videoId/vocals.m4a`       | The song's vocals alone, with byte ranges (404 until ready)              |
+| GET    | `/karaoke/:videoId/chart`            | The song's melody notes and word timing (`?keyShift=` −6..6 semitones)   |
 
 `/audio/:videoId` is a plain router route, not part of the `HttpApi` contract
 (so it isn't in `/openapi.json`): it streams raw bytes and answers 206/416 for
