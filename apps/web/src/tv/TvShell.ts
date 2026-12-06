@@ -31,11 +31,19 @@ const NowSinging = (h: H, entry: QueueEntry | undefined) =>
               h.p.class("mt-4 text-4xl text-white/70").children("Scan the code to pick a song")
             )
         : h.div
-            .class("mt-4")
+            .class("mt-4 flex items-center gap-8")
             .children(
-              h.h2.class("truncate text-8xl font-black text-spot").children(entry.singer),
-              h.p.class("mt-4 truncate text-5xl font-bold").children(entry.song.title),
-              h.p.class("mt-2 truncate text-4xl text-white/70").children(songByline(entry.song))
+              entry.song.artworkUrl !== undefined &&
+                h.img
+                  .attrs({ src: entry.song.artworkUrl, alt: "" })
+                  .class("h-40 w-40 shrink-0 rounded-2xl object-cover"),
+              h.div
+                .class("min-w-0 flex-1")
+                .children(
+                  h.h2.class("truncate text-8xl font-black text-spot").children(entry.singer),
+                  h.p.class("mt-4 truncate text-5xl font-bold").children(entry.song.title),
+                  h.p.class("mt-2 truncate text-4xl text-white/70").children(songByline(entry.song))
+                )
             )
     )
 
@@ -51,9 +59,13 @@ const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>) =>
           entries.slice(0, upNextShown).map((entry, index) =>
             h.li
               .key(entry.id)
-              .class("flex items-baseline gap-6 text-4xl")
+              .class("flex items-center gap-6 text-4xl")
               .children(
                 h.span.class("w-12 shrink-0 text-right font-black text-white/40").children(String(index + 1)),
+                entry.song.artworkUrl !== undefined &&
+                  h.img
+                    .attrs({ src: entry.song.artworkUrl, alt: "" })
+                    .class("h-12 w-12 shrink-0 rounded-lg object-cover"),
                 h.span.class("shrink-0 font-bold").children(entry.singer),
                 h.span.class("truncate text-white/60").children(entry.song.title)
               )

@@ -2,3 +2,4 @@
 export * from "./Api.ts"
 export * from "./Queue.ts"
 export * from "./Song.ts"
+export * from "./SongsApi.ts"

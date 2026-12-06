@@ -13,24 +13,9 @@ import { type PlanSource, Prefetcher, queueJobs } from "./prefetch.ts"
 
 const SOURCE: PlanSource = "Queue:room"
 
-const YOUTUBE_HOSTS = new Set(["youtube.com", "www.youtube.com", "music.youtube.com", "m.youtube.com"])
-
-/**
- * The YouTube video a song plays: its id when that is a video id, or the `v`
- * parameter of a YouTube `trackUrl`. Songs without one are skipped.
- */
-export const videoIdOf = (song: Song): Option.Option<string> => {
-  if (isVideoId(song.id)) return Option.some(song.id)
-  if (song.trackUrl === undefined || !URL.canParse(song.trackUrl)) return Option.none()
-  const url = new URL(song.trackUrl)
-  const maybeId =
-    url.hostname === "youtu.be"
-      ? url.pathname.slice(1)
-      : YOUTUBE_HOSTS.has(url.hostname)
-        ? url.searchParams.get("v")
-        : null
-  return maybeId !== null && isVideoId(maybeId) ? Option.some(maybeId) : Option.none()
-}
+/** The YouTube video a song plays, if its `videoId` is a valid YouTube video id. */
+export const videoIdOf = (song: Song): Option.Option<string> =>
+  isVideoId(song.videoId) ? Option.some(song.videoId) : Option.none()
 
 /** The queue's video ids, in queue order, each once. */
 export const queueVideoIds = (entries: ReadonlyArray<QueueEntry>): ReadonlyArray<string> =>

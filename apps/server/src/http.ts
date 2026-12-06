@@ -6,8 +6,8 @@ import { AudioStoreLive } from "./audio/audioStore.ts"
 import { PrefetcherLive } from "./audio/prefetch.ts"
 import { QueuePrefetchLive } from "./audio/queuePrefetch.ts"
 import { AudioRoutes } from "./audio/routes.ts"
+import { Catalog } from "./catalog/index.ts"
 import { Queue } from "./Queue.ts"
-import { Songs } from "./Songs.ts"
 
 const SystemHandlers = HttpApiBuilder.group(Api, "system", (handlers) => handlers.handle("health", () => Effect.void))
 
@@ -15,11 +15,11 @@ const SongsHandlers = HttpApiBuilder.group(
   Api,
   "songs",
   Effect.fn(function* (handlers) {
-    const songs = yield* Songs
+    const catalog = yield* Catalog
     return handlers.handleAll({
-      list: ({ query }) => songs.list(query.search),
-      getById: ({ params }) => songs.getById(params.id),
-      create: ({ payload }) => songs.create(payload)
+      list: ({ query }) => catalog.search(query.search),
+      suggestions: ({ query }) => catalog.suggestions(query.q ?? ""),
+      getById: ({ params }) => catalog.getById(params.id)
     })
   })
 )
@@ -39,14 +39,24 @@ const QueueHandlers = HttpApiBuilder.group(
   })
 )
 
-/** Built once per server: the API handlers and the audio prefetcher share the same queue. */
-const Services = Queue.layerMemory.pipe(Layer.provideMerge(Songs.layerMemory))
+const AllHandlers = Layer.mergeAll(SystemHandlers, SongsHandlers, QueueHandlers)
 
-/** Every group's handlers, backed by fresh in-memory services. Tests use this directly. */
-export const ApiHandlers = Layer.mergeAll(SystemHandlers, SongsHandlers, QueueHandlers).pipe(Layer.provide(Services))
+/**
+ * Every group's handlers, backed by an in-memory Queue and requiring a `Catalog`
+ * layer so tests can supply an in-memory catalog directly.
+ */
+export const ApiHandlers = AllHandlers.pipe(Layer.provide(Queue.layerMemory))
 
-/** The HttpApi routes alone, without docs or audio. Tests use this to serve the API in process. */
-export const ApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(Layer.provide(ApiHandlers))
+/**
+ * The HttpApi routes alone, backed by the in-memory catalog, without docs or
+ * audio. Tests (such as apps/web) use this to serve the API in process.
+ */
+export const ApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(
+  Layer.provide(ApiHandlers),
+  Layer.provide(Catalog.layerMemory)
+)
+
+const ServerApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(Layer.provide(AllHandlers))
 
 const DocsRoute = HttpApiScalar.layer(Api, { path: "/docs" })
 
@@ -56,10 +66,11 @@ const DocsRoute = HttpApiScalar.layer(Api, { path: "/docs" })
  */
 const AudioLive = PrefetcherLive.pipe(Layer.provideMerge(AudioStoreLive), Layer.provideMerge(AudioSourceLive))
 
-/** Downloads the queue's songs ahead of their turn. */
-const QueueAudio = QueuePrefetchLive.pipe(Layer.provide(Services))
-
 /** `/audio/:videoId` is a plain router route, outside the HttpApi contract (see audio/routes.ts). */
-const AudioServing = Layer.mergeAll(AudioRoutes, QueueAudio).pipe(Layer.provide(AudioLive))
+const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(Layer.provide(AudioLive))
 
-export const Routes = Layer.mergeAll(ApiRoutes, DocsRoute, AudioServing)
+/**
+ * Full server routes. Shares one `Queue.layerMemory` across the HTTP handlers
+ * and `QueuePrefetchLive`; requires `Catalog` and Node services.
+ */
+export const Routes = Layer.mergeAll(ServerApiRoutes, DocsRoute, AudioServing).pipe(Layer.provide(Queue.layerMemory))

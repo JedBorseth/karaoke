@@ -39,6 +39,7 @@ export class KaraokeApi extends Context.Service<
         enqueue: (payload) =>
           client.queue.enqueue({ payload }).pipe(
             Effect.catchTags({
+              CatalogUnavailable: (error) => Effect.fail(unavailable(error)),
               HttpClientError: (error) => Effect.fail(unavailable(error)),
               SchemaError: (error) => Effect.fail(unavailable(error))
             })

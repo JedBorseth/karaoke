@@ -47,26 +47,29 @@ address: `/tv?join=http://192.168.1.20:3000` (the page warns until you do).
 
 - API docs (Scalar): http://localhost:3000/docs
 - OpenAPI spec: http://localhost:3000/openapi.json
+- Set `KARAOKE_CATALOG=memory` to run against the built-in seed catalog with no network access (defaults to `youtube`, backed by YouTube Music via `youtubei.js`).
 
 ## Layout
 
 pnpm workspace:
 
 ```
-packages/api/   @karaoke/api: the HttpApi contract, schemas and errors,
-                shared by the server and every client
-apps/server/    @karaoke/server: Effect services (Songs, Queue), HTTP handlers,
-                Node entrypoint (src/main.ts) and HttpApi tests (test/).
-                Serves apps/web/dist too once it's built.
-  src/audio/    YouTube audio: yt-dlp resolution, the download cache,
-                queue prefetching and GET /audio/:videoId
-apps/web/       @karaoke/web: Effect UI + Vite + Tailwind web app.
-                src/phone/ phone remote, src/tv/ TV view (its own lazy chunk),
-                src/queries/ data (LiveQueue follows the SSE stream),
-                src/services/KaraokeApi.ts typed client over the Api contract.
-                Tests (*.test.ts) run headless in Node with Effect UI's
-                Story/HtmlScene/HtmlPlay; App.play.test.ts drives the whole
-                app against the real server handlers in process.
+packages/api/     @karaoke/api: the HttpApi contract, schemas and errors,
+                  shared by the server and every client
+apps/server/      @karaoke/server: Effect services (Catalog, Queue), HTTP handlers,
+                  Node entrypoint (src/main.ts) and tests (test/).
+                  Serves apps/web/dist too once it's built.
+  src/catalog/    YouTube Music catalog search, suggestions, videoId lookup,
+                  and karaoke version filtering
+  src/audio/      YouTube audio: yt-dlp resolution, the download cache,
+                  queue prefetching and GET /audio/:videoId
+apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
+                  src/phone/ phone remote, src/tv/ TV view (its own lazy chunk),
+                  src/queries/ data (LiveQueue follows the SSE stream),
+                  src/services/KaraokeApi.ts typed client over the Api contract.
+                  Tests (*.test.ts) run headless in Node with Effect UI's
+                  Story/HtmlScene/HtmlPlay; App.play.test.ts drives the whole
+                  app against the real server handlers in process.
 scripts/systemd/  user units for this server's helpers (PO token server)
 ```
 
@@ -76,26 +79,25 @@ commit. Bump them together.
 
 ## Endpoints
 
-| Method | Path              | Description                                                  |
-| ------ | ----------------- | ------------------------------------------------------------ |
-| GET    | `/health`         | Health check                                                 |
-| GET    | `/songs`          | List songs (`?search=`)                                      |
-| GET    | `/songs/:id`      | Get a song                                                   |
-| POST   | `/songs`          | Add a song                                                   |
-| GET    | `/queue`          | Current singer queue                                         |
-| GET    | `/queue/events`   | Queue as server-sent events (on connect and on every change) |
-| POST   | `/queue`          | Queue a singer + song                                        |
-| POST   | `/queue/next`     | Pop the next singer                                          |
-| DELETE | `/queue/:id`      | Remove a queue entry                                         |
-| GET    | `/audio/:videoId` | A song's audio (AAC in MP4), with byte ranges                |
+| Method | Path                 | Description                                                  |
+| ------ | -------------------- | ------------------------------------------------------------ |
+| GET    | `/health`            | Health check                                                 |
+| GET    | `/songs`             | Search catalog songs (`?search=`)                            |
+| GET    | `/songs/suggestions` | Type-ahead search suggestions (`?q=`)                        |
+| GET    | `/songs/:id`         | Get a song by YouTube video ID                               |
+| GET    | `/queue`             | Current singer queue                                         |
+| GET    | `/queue/events`      | Queue as server-sent events (on connect and on every change) |
+| POST   | `/queue`             | Queue a singer + song                                        |
+| POST   | `/queue/next`        | Pop the next singer                                          |
+| DELETE | `/queue/:id`         | Remove a queue entry                                         |
+| GET    | `/audio/:videoId`    | A song's audio (AAC in MP4), with byte ranges                |
 
 `/audio/:videoId` is a plain router route, not part of the `HttpApi` contract
 (so it isn't in `/openapi.json`): it streams raw bytes and answers 206/416 for
 Range requests, which HttpApi's schema-typed responses don't model. Clients
 use it as an `<audio>` source URL.
 
-Storage is in-memory for now (seeded with a few songs). The `Songs` / `Queue`
-services are the seam for swapping in a real database.
+The song catalog searches YouTube Music and filters out karaoke/backing-track/cover uploads so the server derives its own backing tracks from original recordings. Queue storage is in-memory for now.
 
 ## Server setup
 
@@ -142,13 +144,14 @@ token server is unauthenticated, so keep it that way.
 
 ### Environment
 
-| Variable                | Default  | Meaning                                                                  |
-| ----------------------- | -------- | ------------------------------------------------------------------------ |
-| `PORT`                  | `3000`   | HTTP port                                                                |
-| `YTDLP_PATH`            | `yt-dlp` | yt-dlp executable                                                        |
-| `YTDLP_JS_RUNTIME`      | `node`   | JS runtime yt-dlp uses for YouTube's challenges (`--js-runtimes`)        |
-| `KARAOKE_DATA_DIR`      | `./data` | Server data; audio is cached in `<data>/audio` (git-ignored)             |
-| `AUDIO_CACHE_MAX_BYTES` | 1 GiB    | Audio cache size; least recently used songs go first, queued songs never |
+| Variable                | Default   | Meaning                                                                  |
+| ----------------------- | --------- | ------------------------------------------------------------------------ |
+| `PORT`                  | `3000`    | HTTP port                                                                |
+| `KARAOKE_CATALOG`       | `youtube` | Catalog backend: `youtube` (YouTube Music) or `memory` (offline seed)    |
+| `YTDLP_PATH`            | `yt-dlp`  | yt-dlp executable                                                        |
+| `YTDLP_JS_RUNTIME`      | `node`    | JS runtime yt-dlp uses for YouTube's challenges (`--js-runtimes`)        |
+| `KARAOKE_DATA_DIR`      | `./data`  | Server data; audio is cached in `<data>/audio` (git-ignored)             |
+| `AUDIO_CACHE_MAX_BYTES` | 1 GiB     | Audio cache size; least recently used songs go first, queued songs never |
 
 Every song in the queue is downloaded ahead of its turn (two at a time,
 front of the queue first). Prefetching runs yt-dlp at most 400 times a day

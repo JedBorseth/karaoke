@@ -84,7 +84,7 @@ it.layer(AppTest("/tv?join=192.168.1.20:3000"), { buildPerTest: true })("App on 
 
       // A phone queues two singers.
       const server = yield* TestServer
-      const songs: ReadonlyArray<{ readonly id: string }> = yield* Effect.promise(() =>
+      const songs: ReadonlyArray<{ readonly videoId: string }> = yield* Effect.promise(() =>
         server.fetch(`${origin}/songs`).then((response) => response.json())
       )
       for (const [singer, song] of [
@@ -95,7 +95,7 @@ it.layer(AppTest("/tv?join=192.168.1.20:3000"), { buildPerTest: true })("App on 
           server.fetch(`${origin}/queue`, {
             method: "POST",
             headers: { "content-type": "application/json" },
-            body: JSON.stringify({ singer, songId: song?.id })
+            body: JSON.stringify({ singer, songId: song?.videoId })
           })
         )
       }

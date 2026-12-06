@@ -4,27 +4,15 @@ import { DateTime, Effect, Layer, Option } from "effect"
 import { AudioStore } from "../src/audio/audioStore.ts"
 import { type PlanSource, Prefetcher, type PrefetchJob } from "../src/audio/prefetch.ts"
 import { QueuePrefetchLive, queueVideoIds, videoIdOf } from "../src/audio/queuePrefetch.ts"
+import { Catalog } from "../src/catalog/index.ts"
 import { Queue } from "../src/Queue.ts"
-import { Songs } from "../src/Songs.ts"
 
-const song = (id: string, trackUrl?: string) =>
-  new Song({ id: SongId.make(id), title: "t", artist: "a", durationSeconds: 1, ...(trackUrl ? { trackUrl } : {}) })
+const song = (videoId: string) =>
+  new Song({ videoId: SongId.make(videoId), title: "t", artists: [{ name: "a" }], durationSeconds: 1 })
 
 describe("video ids", () => {
-  it("uses a song id that is a video id", () => {
+  it("reads the song's videoId when valid", () => {
     assert.deepStrictEqual(videoIdOf(song("dQw4w9WgXcQ")), Option.some("dQw4w9WgXcQ"))
-  })
-
-  it("reads the video id from a YouTube trackUrl", () => {
-    const uuid = "6f1c1f0e-6a7e-4f43-9f3e-2b6f2f0f8a11"
-    assert.deepStrictEqual(
-      videoIdOf(song(uuid, "https://music.youtube.com/watch?v=FTQbiNvZqaY")),
-      Option.some("FTQbiNvZqaY")
-    )
-    assert.deepStrictEqual(videoIdOf(song(uuid, "https://youtu.be/FTQbiNvZqaY")), Option.some("FTQbiNvZqaY"))
-    assert.deepStrictEqual(videoIdOf(song(uuid, "https://example.com/watch?v=FTQbiNvZqaY")), Option.none())
-    assert.deepStrictEqual(videoIdOf(song(uuid, "not a url")), Option.none())
-    assert.deepStrictEqual(videoIdOf(song(uuid)), Option.none())
   })
 
   it("lists the queue's video ids in order, each once", () =>
@@ -34,9 +22,8 @@ describe("video ids", () => {
         new QueueEntry({ id: QueueEntryId.make(id), singer: "s", song: s, queuedAt })
       const ids = queueVideoIds([
         entry("1", song("aaaaaaaaaaa")),
-        entry("2", song("6f1c1f0e-6a7e-4f43-9f3e-2b6f2f0f8a11")),
-        entry("3", song("bbbbbbbbbbb")),
-        entry("4", song("aaaaaaaaaaa"))
+        entry("2", song("bbbbbbbbbbb")),
+        entry("3", song("aaaaaaaaaaa"))
       ])
       assert.deepStrictEqual(ids, ["aaaaaaaaaaa", "bbbbbbbbbbb"])
     }).pipe(Effect.runSync))
@@ -61,29 +48,28 @@ describe("QueuePrefetchLive", () => {
           })
         )
       )
-      const Services = Queue.layerMemory.pipe(Layer.provideMerge(Songs.layerMemory))
+      const first = new Song({
+        videoId: SongId.make("FTQbiNvZqaY"),
+        title: "Africa",
+        artists: [{ name: "Toto" }],
+        durationSeconds: 295
+      })
+      const second = new Song({
+        videoId: SongId.make("YQHsXMglC9A"),
+        title: "Hello",
+        artists: [{ name: "Adele" }],
+        durationSeconds: 295
+      })
+      const Services = Queue.layerMemory.pipe(Layer.provideMerge(Catalog.makeMemoryLayer([first, second])))
       const TestLayer = Layer.merge(QueuePrefetchLive, Services).pipe(
         Layer.provide(FakeAudio),
         Layer.provideMerge(Services)
       )
 
       yield* Effect.gen(function* () {
-        const songs = yield* Songs
         const queue = yield* Queue
-        const first = yield* songs.create({
-          title: "Africa",
-          artist: "Toto",
-          durationSeconds: 295,
-          trackUrl: "https://music.youtube.com/watch?v=FTQbiNvZqaY"
-        })
-        const second = yield* songs.create({
-          title: "Hello",
-          artist: "Adele",
-          durationSeconds: 295,
-          trackUrl: "https://music.youtube.com/watch?v=YQHsXMglC9A"
-        })
-        yield* queue.enqueue({ singer: "Jed", songId: first.id })
-        yield* queue.enqueue({ singer: "Josh", songId: second.id })
+        yield* queue.enqueue({ singer: "Jed", songId: first.videoId })
+        yield* queue.enqueue({ singer: "Josh", songId: second.videoId })
         yield* queue.next
         // Let the subscriber fiber catch up.
         for (let i = 0; i < 10; i++) yield* Effect.yieldNow

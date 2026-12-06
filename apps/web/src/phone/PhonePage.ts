@@ -80,9 +80,13 @@ const PhonePageDef = Html.component({
 
 const SongRow = (h: Html.H<PhonePageMessage>, song: Song) =>
   h.li
-    .key(song.id)
+    .key(song.videoId)
     .class("flex items-center gap-3 rounded-2xl bg-panel px-4 py-3")
     .children(
+      song.artworkUrl !== undefined &&
+        h.img
+          .attrs({ src: song.artworkUrl, alt: "", loading: "lazy" })
+          .class("h-12 w-12 shrink-0 rounded-lg object-cover"),
       h.div
         .class("min-w-0 flex-1")
         .children(
@@ -95,7 +99,7 @@ const SongRow = (h: Html.H<PhonePageMessage>, song: Song) =>
           "shrink-0 rounded-full bg-spot px-5 py-2 text-base font-bold text-stage active:scale-95 disabled:opacity-50"
         )
         .disabled(h.isRunning(EnqueueSong))
-        .on("click", PhonePageMessage.ClickedAddSong({ songId: song.id, title: song.title }))
+        .on("click", PhonePageMessage.ClickedAddSong({ songId: song.videoId, title: song.title }))
         .children("Add")
     )
 

@@ -16,7 +16,8 @@
   "dependencies": {
     "@karaoke/api": "workspace:*",
     "@effect/platform-node": "catalog:",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "youtubei.js": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

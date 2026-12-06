@@ -5,9 +5,12 @@ from them say so in a header comment.
 
 ## joshborseth/music
 
-<https://github.com/joshborseth/music>. Adapted in `apps/server/src/audio/`
-(yt-dlp audio resolution, the download cache, serve-while-downloading,
-prefetching and byte-range serving) and their tests.
+<https://github.com/joshborseth/music>. Adapted in:
+
+- `apps/server/src/catalog/` (YouTube Music catalog search, song mapping,
+  suggestions, ranking, and version filtering) and its tests.
+- `apps/server/src/audio/` (yt-dlp audio resolution, the download cache,
+  serve-while-downloading, prefetching and byte-range serving) and their tests.
 
 ```
 MIT License
