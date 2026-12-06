@@ -1,4 +1,14 @@
-import { Api, type Enqueue, type QueueEntry, type Song, type SongNotFound } from "@karaoke/api"
+import {
+  Api,
+  type Enqueue,
+  type Lyrics,
+  type LyricsNotFound,
+  type QueueEntry,
+  type QueueEntryId,
+  type Song,
+  type SongId,
+  type SongNotFound
+} from "@karaoke/api"
 import { Context, Data, Effect, Layer, Schedule, Stream } from "effect"
 import { HttpApiClient } from "effect/http-api"
 
@@ -21,6 +31,10 @@ export class KaraokeApi extends Context.Service<
      * own, and the server resends the queue when it does.
      */
     readonly queueChanges: Stream.Stream<ReadonlyArray<QueueEntry>>
+    /** Takes an entry out of the queue. Already gone counts as done. */
+    readonly removeEntry: (id: QueueEntryId) => Effect.Effect<void, ApiUnavailable>
+    /** A catalog song's timed lyrics. */
+    readonly lyrics: (videoId: SongId) => Effect.Effect<Lyrics, LyricsNotFound | SongNotFound | ApiUnavailable>
   }
 >()("karaoke/KaraokeApi") {
   /**
@@ -48,7 +62,20 @@ export class KaraokeApi extends Context.Service<
           // Back off from 250ms, never waiting more than 5s between attempts.
           Stream.retry(Schedule.min([Schedule.exponential("250 millis"), Schedule.spaced("5 seconds")])),
           Stream.orDie
-        )
+        ),
+        removeEntry: (id) =>
+          client.queue.remove({ params: { id } }).pipe(
+            Effect.catchTag("QueueEntryNotFound", () => Effect.void),
+            Effect.mapError(unavailable)
+          ),
+        lyrics: (videoId) =>
+          client.lyrics.getByVideoId({ params: { videoId } }).pipe(
+            Effect.catchTags({
+              CatalogUnavailable: (error) => Effect.fail(unavailable(error)),
+              HttpClientError: (error) => Effect.fail(unavailable(error)),
+              SchemaError: (error) => Effect.fail(unavailable(error))
+            })
+          )
       })
     })
   )

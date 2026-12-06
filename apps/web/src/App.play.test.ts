@@ -104,6 +104,14 @@ it.layer(AppTest("/tv?join=192.168.1.20:3000"), { buildPerTest: true })("App on 
       yield* play
         .expect(Locator.inside(HtmlLocator.role("region", { name: "Up next" }), Locator.text("Josh")))
         .toExist()
+
+      // The TV tries to play Ana's song. Node has no Web Audio, so the engine
+      // says so, and the in-process server has no lyrics for it.
+      const lyrics = HtmlLocator.role("region", { name: "Lyrics" })
+      yield* play
+        .expect(Locator.inside(lyrics, HtmlLocator.role("status")))
+        .toHaveText("Couldn't play this song: This browser can't play audio")
+      yield* play.expect(Locator.inside(lyrics, Locator.text("No synced lyrics for this song"))).toExist()
     })
   )
 })

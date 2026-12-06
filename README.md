@@ -48,6 +48,16 @@ address: `/tv?join=http://192.168.1.20:3000` (the page warns until you do).
 For a dedicated Linux box plugged into the TV with USB microphones, see
 [scripts/tv/README.md](scripts/tv/README.md) for the kiosk installer.
 
+The TV plays the song of whoever is at the head of the queue and takes the
+entry out of the queue when the song ends. It plays the backing track from
+`/karaoke/:videoId/instrumental.m4a` when the server has one, else the
+original from `/audio/:videoId`, at the gain from `/audio/:videoId/loudness`.
+The lyrics wipe follows the audio clock. If they run ahead of or behind the
+sound (TV speakers often add 40–150 ms), press `]` or `[` on the TV's keyboard
+to move them 10 ms (`}` / `{` for 50 ms); the TV remembers the offset. If the
+browser holds the sound back until someone interacts with the page, the TV
+says so: press any key or click. The kiosk installer pre-approves autoplay.
+
 ### Mic monitoring and latency test
 
 Open `/tv/mics` directly (http://localhost:3000/tv/mics with `pnpm start`, or
@@ -103,6 +113,8 @@ apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
                   WebGL 2 backdrop (press V on the TV to turn it off),
                   src/audio/ MicInput Web Audio DSP chain, AudioWorklets, and
                   loopback latency estimator,
+                  src/tv/audio/ the TV's AudioEngine (Web Audio playback, the
+                  song clock that drives the lyrics, playback Commands),
                   src/queries/ data (LiveQueue follows the SSE stream),
                   src/services/KaraokeApi.ts typed client over the Api contract.
                   Tests (*.test.ts) run headless in Node with Effect UI's
