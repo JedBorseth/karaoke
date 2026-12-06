@@ -5,14 +5,7 @@ import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import { LyricsApi } from "./Lyrics.ts"
 import { Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound } from "./Queue.ts"
-import {
-  MoveEntry,
-  NothingOnStage,
-  NotSinging,
-  PlayerReport,
-  QueueState,
-  SessionState
-} from "./Session.ts"
+import { MoveEntry, NothingOnStage, NotSinging, PlayerReport, QueueState, SessionState } from "./Session.ts"
 import { CatalogUnavailable, SongNotFound } from "./Song.ts"
 import { SongsApi } from "./SongsApi.ts"
 

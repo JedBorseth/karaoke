@@ -3,19 +3,29 @@ import {
   type Enqueue,
   type Lyrics,
   type LyricsNotFound,
+  type NothingOnStage,
+  type NotSinging,
+  type PlayerReport,
   type QueueEntry,
   type QueueEntryId,
+  type QueueEntryNotFound,
+  type QueueState,
+  type SessionState,
   type Song,
   type SongId,
   type SongNotFound
 } from "@karaoke/api"
-import { Context, Data, Effect, Layer, Schedule, Stream } from "effect"
+import { Clock, Context, Data, Effect, Layer, Schedule, Stream } from "effect"
 import { HttpApiClient } from "effect/http-api"
+import { inLocalTime } from "../domain/Session.ts"
 
 /** The server couldn't be reached or answered with something unexpected. */
 export class ApiUnavailable extends Data.TaggedError("ApiUnavailable")<{ readonly message: string }> {}
 
 const unavailable = (cause: { readonly message: string }) => new ApiUnavailable({ message: cause.message })
+
+/** The host controls for whoever is on stage. */
+export type StageControl = "pause" | "resume" | "skip" | "restart"
 
 /**
  * The web app's view of the karaoke server, over the shared `Api` contract.
@@ -27,12 +37,22 @@ export class KaraokeApi extends Context.Service<
     readonly searchSongs: (search: string) => Effect.Effect<ReadonlyArray<Song>, ApiUnavailable>
     readonly enqueue: (input: Enqueue) => Effect.Effect<QueueEntry, SongNotFound | ApiUnavailable>
     /**
-     * The whole queue on connect and after every change. Reconnects on its
-     * own, and the server resends the queue when it does.
+     * The queue and the session on connect and after every change, with the
+     * stage's times on this device's clock (`inLocalTime`). Reconnects on its
+     * own, and the server resends the state when it does.
      */
-    readonly queueChanges: Stream.Stream<ReadonlyArray<QueueEntry>>
+    readonly queueChanges: Stream.Stream<QueueState>
+    readonly controlStage: (
+      control: StageControl
+    ) => Effect.Effect<SessionState, NotSinging | NothingOnStage | ApiUnavailable>
+    readonly moveEntry: (
+      id: QueueEntryId,
+      before: QueueEntryId | null
+    ) => Effect.Effect<void, QueueEntryNotFound | ApiUnavailable>
     /** Takes an entry out of the queue. Already gone counts as done. */
     readonly removeEntry: (id: QueueEntryId) => Effect.Effect<void, ApiUnavailable>
+    /** Tell the server how the TV's song is going. Retries briefly. */
+    readonly reportPlayback: (report: PlayerReport) => Effect.Effect<void, ApiUnavailable>
     /** A catalog song's timed lyrics. */
     readonly lyrics: (videoId: SongId) => Effect.Effect<Lyrics, LyricsNotFound | SongNotFound | ApiUnavailable>
   }
@@ -45,6 +65,16 @@ export class KaraokeApi extends Context.Service<
     KaraokeApi,
     Effect.gen(function* () {
       const client = yield* HttpApiClient.make(Api)
+      const transport = {
+        HttpClientError: (error: { readonly message: string }) => Effect.fail(unavailable(error)),
+        SchemaError: (error: { readonly message: string }) => Effect.fail(unavailable(error))
+      }
+      const stageControls = {
+        pause: () => client.session.pause().pipe(Effect.catchTags(transport)),
+        resume: () => client.session.resume().pipe(Effect.catchTags(transport)),
+        skip: () => client.session.skip().pipe(Effect.catchTags(transport)),
+        restart: () => client.session.restart().pipe(Effect.catchTags(transport))
+      }
       return KaraokeApi.of({
         searchSongs: (search) =>
           client.songs
@@ -54,26 +84,36 @@ export class KaraokeApi extends Context.Service<
           client.queue.enqueue({ payload }).pipe(
             Effect.catchTags({
               CatalogUnavailable: (error) => Effect.fail(unavailable(error)),
-              HttpClientError: (error) => Effect.fail(unavailable(error)),
-              SchemaError: (error) => Effect.fail(unavailable(error))
+              ...transport
             })
           ),
         queueChanges: Stream.unwrap(client.queue.events()).pipe(
+          Stream.mapEffect((state) => Effect.map(Clock.currentTimeMillis, (now) => inLocalTime(state, now))),
           // Back off from 250ms, never waiting more than 5s between attempts.
           Stream.retry(Schedule.min([Schedule.exponential("250 millis"), Schedule.spaced("5 seconds")])),
           Stream.orDie
         ),
+        controlStage: (control) => stageControls[control](),
+        moveEntry: (id, before) =>
+          client.queue.move({ params: { id }, payload: { before } }).pipe(Effect.catchTags(transport)),
         removeEntry: (id) =>
           client.queue.remove({ params: { id } }).pipe(
             Effect.catchTag("QueueEntryNotFound", () => Effect.void),
             Effect.mapError(unavailable)
           ),
+        reportPlayback: (report) =>
+          client.session
+            .report({ payload: report })
+            .pipe(
+              Effect.asVoid,
+              Effect.retry({ times: 3, schedule: Schedule.exponential("200 millis") }),
+              Effect.mapError(unavailable)
+            ),
         lyrics: (videoId) =>
           client.lyrics.getByVideoId({ params: { videoId } }).pipe(
             Effect.catchTags({
               CatalogUnavailable: (error) => Effect.fail(unavailable(error)),
-              HttpClientError: (error) => Effect.fail(unavailable(error)),
-              SchemaError: (error) => Effect.fail(unavailable(error))
+              ...transport
             })
           )
       })

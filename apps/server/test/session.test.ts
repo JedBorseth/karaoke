@@ -18,12 +18,7 @@ type Client = Effect.Success<typeof makeClient>
 /** The first `GET /queue/events` state that matches. */
 const nextState = (client: Client, predicate: (state: QueueState) => boolean) =>
   Effect.flatMap(client.queue.events(), (events) =>
-    events.pipe(
-      Stream.filter(predicate),
-      Stream.runHead,
-      Effect.map(Option.getOrThrow),
-      Effect.timeout("5 seconds")
-    )
+    events.pipe(Stream.filter(predicate), Stream.runHead, Effect.map(Option.getOrThrow), Effect.timeout("5 seconds"))
   )
 
 const singerOn = (stage: Stage) => (stage._tag === "Idle" ? undefined : stage.entry.singer)
@@ -135,7 +130,11 @@ describe("Session API", () => {
         yield* TestClock.adjust(2_000)
         const restarted = yield* client.session.restart()
         assert.deepStrictEqual(
-          restarted.stage._tag === "CountIn" && [restarted.stage.entry.singer, restarted.stage.take, restarted.stage.startsAt],
+          restarted.stage._tag === "CountIn" && [
+            restarted.stage.entry.singer,
+            restarted.stage.take,
+            restarted.stage.startsAt
+          ],
           ["Josh", 3, 2_000 + COUNT_IN_MS]
         )
       })

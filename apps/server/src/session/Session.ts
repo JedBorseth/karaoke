@@ -1,11 +1,4 @@
-import {
-  NothingOnStage,
-  NotSinging,
-  type PlayerReport,
-  type QueueEntry,
-  QueueState,
-  SessionState
-} from "@karaoke/api"
+import { NothingOnStage, NotSinging, type PlayerReport, type QueueEntry, QueueState, SessionState } from "@karaoke/api"
 import { Clock, Context, Effect, Layer, Option, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
 import { Queue } from "../Queue.ts"
 import { deadlineOf, type Event, initialModel, type Model, type Rejection, update } from "./model.ts"

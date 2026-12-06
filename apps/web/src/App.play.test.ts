@@ -63,9 +63,14 @@ it.layer(AppTest("/"), { buildPerTest: true })("App on a phone", (it) => {
       yield* play.type(HtmlLocator.role("textbox", { name: "Your name" }), "Jed")
       yield* play.click(HtmlLocator.role("button", { name: "Add Bohemian Rhapsody" }))
       yield* play.expect(Locator.text("Added “Bohemian Rhapsody”. See you on stage!")).toExist()
-      // The queue arrives over the server's event stream.
-      yield* play.expect(Locator.text("You're singing now!")).toExist()
+      // The queue arrives over the server's event stream, and Jed is called up.
+      yield* play.expect(Locator.text("You're up! Grab the mic")).toExist()
       yield* play.expect(Locator.text("Jed (you)")).toExist()
+
+      // The host skips Jed's turn; the stage is open again.
+      yield* play.click(HtmlLocator.role("button", { name: "Skip" }))
+      yield* play.expect(Locator.text("Nobody's on stage.")).toExist()
+      yield* play.expect(Locator.text("Pick a song to get in line.")).toExist()
 
       const store = yield* KeyValueStore.KeyValueStore
       assert.strictEqual(yield* store.get(singerNameKey), "Jed")
@@ -100,17 +105,17 @@ it.layer(AppTest("/tv?join=192.168.1.20:3000"), { buildPerTest: true })("App on 
         )
       }
 
+      // Ana is counted in; Josh waits.
       yield* play.expect(HtmlLocator.role("heading", { name: "Ana" })).toExist()
+      yield* play.expect(Locator.text("Get ready")).toExist()
       yield* play
         .expect(Locator.inside(HtmlLocator.role("region", { name: "Up next" }), Locator.text("Josh")))
         .toExist()
 
-      // The TV tries to play Ana's song. Node has no Web Audio, so the engine
-      // says so, and the in-process server has no lyrics for it.
+      // The count-in runs before the TV plays Ana's song, and the in-process
+      // server has no lyrics for it.
+      yield* play.expect(HtmlLocator.role("timer", { name: "Count-in" })).toExist()
       const lyrics = HtmlLocator.role("region", { name: "Lyrics" })
-      yield* play
-        .expect(Locator.inside(lyrics, HtmlLocator.role("status")))
-        .toHaveText("Couldn't play this song: This browser can't play audio")
       yield* play.expect(Locator.inside(lyrics, Locator.text("No synced lyrics for this song"))).toExist()
     })
   )

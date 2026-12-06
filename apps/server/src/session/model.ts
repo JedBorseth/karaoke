@@ -144,8 +144,7 @@ const transition = (model: Model, event: Event, context: Context): Outcome => {
         return next === model ? quiet(model) : changed(next)
       },
 
-      Tick: () =>
-        stage._tag === "Results" && now >= stage.until ? finish(model, stage.entry, context) : quiet(model),
+      Tick: () => (stage._tag === "Results" && now >= stage.until ? finish(model, stage.entry, context) : quiet(model)),
 
       Pause: () => {
         if (stage._tag !== "Singing") return rejected("NotSinging")
@@ -191,7 +190,10 @@ const transition = (model: Model, event: Event, context: Context): Outcome => {
             // only when they would have drifted noticeably.
             Position: ({ seconds }) => {
               if (stage._tag !== "Singing") return quiet(model)
-              const anchored: Model = { ...model, stage: { ...stage, position: { ...stage.position, seconds, at: now } } }
+              const anchored: Model = {
+                ...model,
+                stage: { ...stage, position: { ...stage.position, seconds, at: now } }
+              }
               const drift = Math.abs(positionAt(stage.position, now) - seconds)
               return drift > DRIFT_TOLERANCE_SECONDS ? changed(anchored) : quiet(anchored)
             },

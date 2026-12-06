@@ -69,7 +69,12 @@ describe("session model", () => {
       const outcome = applied(update(initialModel, { _tag: "QueueChanged" }, context(1_000, [jed, josh])))
       assert.isTrue(outcome.broadcast)
       assert.isTrue(Option.isNone(outcome.finished))
-      assert.deepStrictEqual(outcome.model.stage, { _tag: "CountIn", entry: jed, take: 1, startsAt: 1_000 + COUNT_IN_MS })
+      assert.deepStrictEqual(outcome.model.stage, {
+        _tag: "CountIn",
+        entry: jed,
+        take: 1,
+        startsAt: 1_000 + COUNT_IN_MS
+      })
       assert.strictEqual(outcome.model.revision, 1)
     })
 
@@ -191,7 +196,12 @@ describe("session model", () => {
       assert.deepStrictEqual(last.model.stage, { _tag: "Idle" })
       // A later queue change calls the next singer.
       const later = applied(update(last.model, { _tag: "QueueChanged" }, context(now + 60_000, [ana])))
-      assert.deepStrictEqual(later.model.stage, { _tag: "CountIn", entry: ana, take: 2, startsAt: now + 60_000 + COUNT_IN_MS })
+      assert.deepStrictEqual(later.model.stage, {
+        _tag: "CountIn",
+        entry: ana,
+        take: 2,
+        startsAt: now + 60_000 + COUNT_IN_MS
+      })
     })
   })
 
@@ -273,7 +283,12 @@ describe("session model", () => {
       const outcome = applied(update(singing, { _tag: "QueueChanged" }, context(30_000, [josh, ana])))
       assert.isTrue(Option.isNone(outcome.finished))
       assert.isTrue(outcome.broadcast)
-      assert.deepStrictEqual(outcome.model.stage, { _tag: "CountIn", entry: josh, take: 2, startsAt: 30_000 + COUNT_IN_MS })
+      assert.deepStrictEqual(outcome.model.stage, {
+        _tag: "CountIn",
+        entry: josh,
+        take: 2,
+        startsAt: 30_000 + COUNT_IN_MS
+      })
     })
 
     it("doesn't pass a skip or restart on to the singer called in their place", () => {

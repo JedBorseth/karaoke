@@ -1,19 +1,21 @@
-import { Command, Component, Head, UiSchema } from "@effect/ui"
+import { Command, Component, Head, Subscription, UiSchema } from "@effect/ui"
 import { Html, HtmlSubscription } from "@effect/ui/html"
-import { type Lyrics, type QueueEntry, QueueEntryId, SongId } from "@karaoke/api"
-import { Effect, Layer, Schema } from "effect"
+import { type Lyrics, onStage, PlayerReport, type QueueEntry, type QueueState, type Stage } from "@karaoke/api"
+import { Clock, Effect, Layer, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { isLoopback } from "../domain/JoinUrl.ts"
 import { type TimedLine, timedLines } from "../domain/LyricTiming.ts"
-import { type EngineStatus, trackIdOf } from "../domain/Playback.ts"
+import type { EngineStatus } from "../domain/Playback.ts"
+import { upNext } from "../domain/Session.ts"
 import { songByline } from "../domain/Song.ts"
 import { LiveQueue } from "../queries/LiveQueue.ts"
 import { SongLyrics, type SongLyricsError } from "../queries/SongLyrics.ts"
 import { AppRoute } from "../routes.ts"
 import { KaraokeApi } from "../services/KaraokeApi.ts"
-import { AdjustAvOffset, PlaybackLive, PlaybackStatus, PlayTrack, StopPlayback, UnlockAudio } from "./audio/Playback.ts"
+import { AdjustAvOffset, PlaybackLive, PlaybackStatus, UnlockAudio } from "./audio/Playback.ts"
 import { FollowSongClock } from "./FollowSongClock.ts"
 import { QrCode } from "./QrCode.ts"
+import { cueDeps, cueFromDeps, cueOf, StageDirector } from "./StagePlayback.ts"
 import { TvVisuals } from "./visuals/TvVisuals.ts"
 
 /** How many singers after the current one fit on screen. */
@@ -26,30 +28,28 @@ export const idleLyric = "Grab a mic and sing it loud"
 export const avOffsetKeys: Readonly<Record<string, number>> = { "[": -10, "]": 10, "{": -50, "}": 50 }
 
 export const TvShellMessage = UiSchema.TaggedEnum({
-  /** The queue's head is someone else, or nobody. */
-  ChangedQueueHead: { head: Schema.NullOr(Schema.Struct({ id: QueueEntryId, videoId: SongId })) },
-  /** The engine played a track to its end. */
-  EndedTrack: { trackId: Schema.String },
+  /** The clock, while a count-in runs. */
+  Ticked: { now: Schema.Number },
+  /** The player has news about the song for the server. */
+  ReportedPlayback: { report: PlayerReport },
   PressedKey: { key: Schema.String },
   ReleasedPointer: {},
   CompletedWaitBeforeHidingOffset: {}
 })
 export type TvShellMessage = typeof TvShellMessage.Type
 
-/**
- * Takes a sung entry out of the queue, so the next singer comes up. Interim:
- * the karaoke session flow will own when a turn ends. Removing by id (not
- * popping) keeps a second TV page from skipping a singer.
- */
-export class FinishEntry extends Command.Service<FinishEntry>()("tv/FinishEntry", {
-  args: { id: QueueEntryId },
+/** Tells the server how the song on stage is going. Best effort: the next report catches up. */
+export class SendPlayerReport extends Command.Service<SendPlayerReport>()("tv/SendPlayerReport", {
+  args: { report: PlayerReport },
   mode: "queue"
 }) {
   static readonly layer = this.toLayer(
     KaraokeApi.useSync(
       (api) =>
-        ({ id }) =>
-          api.removeEntry(id).pipe(Effect.ignore)
+        ({ report }) =>
+          api
+            .reportPlayback(report)
+            .pipe(Effect.catch((error) => Effect.logWarning("Couldn't report playback", error.message)))
     )
   )
 }
@@ -61,34 +61,63 @@ export const WaitBeforeHidingOffset = Command.make("tv/WaitBeforeHidingOffset", 
 
 type H = Html.H<TvShellMessage>
 
-const NowSinging = (h: H, entry: QueueEntry | undefined) =>
-  h.section
-    .attr("aria-label", "Now singing")
+/** Whole seconds left in a count-in, from 1 up; 0 once it's over. */
+export const countdownSeconds = (startsAt: number, now: number) => Math.max(0, Math.ceil((startsAt - now) / 1000))
+
+const SongCard = (h: H, entry: QueueEntry) =>
+  h.div
+    .class("mt-4 flex items-center gap-8")
     .children(
-      h.p.class("text-2xl font-bold tracking-[0.3em] text-glow uppercase").children("Now singing"),
-      entry === undefined
-        ? h.div
-            .class("mt-4")
-            .children(
-              h.p.class("text-7xl font-black").children("The stage is open"),
-              h.p.class("mt-4 text-4xl text-white/70").children("Scan the code to pick a song")
-            )
-        : h.div
-            .class("mt-4 flex items-center gap-8")
-            .children(
-              entry.song.artworkUrl !== undefined &&
-                h.img
-                  .attrs({ src: entry.song.artworkUrl, alt: "" })
-                  .class("h-40 w-40 shrink-0 rounded-2xl object-cover"),
-              h.div
-                .class("min-w-0 flex-1")
-                .children(
-                  h.h2.class("truncate text-8xl font-black text-spot").children(entry.singer),
-                  h.p.class("mt-4 truncate text-5xl font-bold").children(entry.song.title),
-                  h.p.class("mt-2 truncate text-4xl text-white/70").children(songByline(entry.song))
-                )
-            )
+      entry.song.artworkUrl !== undefined &&
+        h.img.attrs({ src: entry.song.artworkUrl, alt: "" }).class("h-40 w-40 shrink-0 rounded-2xl object-cover"),
+      h.div
+        .class("min-w-0 flex-1")
+        .children(
+          h.h2.class("truncate text-8xl font-black text-spot").children(entry.singer),
+          h.p.class("mt-4 truncate text-5xl font-bold").children(entry.song.title),
+          h.p.class("mt-2 truncate text-4xl text-white/70").children(songByline(entry.song))
+        )
     )
+
+const stageLabel = (stage: Stage) => {
+  switch (stage._tag) {
+    case "Idle":
+      return "Now singing"
+    case "CountIn":
+      return "Get ready"
+    case "Singing":
+      return stage.position.paused ? "Paused" : "Now singing"
+    case "Results":
+      return "That's a wrap"
+  }
+}
+
+const NowSinging = (h: H, state: QueueState, now: number | null) => {
+  const { stage } = state.session
+  return h.section.attr("aria-label", "Now singing").children(
+    h.p.class("text-2xl font-bold tracking-[0.3em] text-glow uppercase").children(stageLabel(stage)),
+    stage._tag === "Idle"
+      ? h.div
+          .class("mt-4")
+          .children(
+            state.entries.length === 0
+              ? h.p.class("text-7xl font-black").children("The stage is open")
+              : h.p.class("text-7xl font-black").children("Getting the next song ready…"),
+            state.entries.length === 0 &&
+              h.p.class("mt-4 text-4xl text-white/70").children("Scan the code to pick a song")
+          )
+      : h.div.children(
+          SongCard(h, stage.entry),
+          stage._tag === "CountIn" &&
+            now !== null &&
+            h.p
+              .attrs({ role: "timer", "aria-label": "Count-in" })
+              .class("mt-6 text-9xl font-black text-glow tabular-nums")
+              .children(String(countdownSeconds(stage.startsAt, now))),
+          stage._tag === "Results" && h.p.class("mt-6 text-5xl font-bold").children(`Nice one, ${stage.entry.singer}!`)
+        )
+  )
+}
 
 const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>) =>
   h.section.attr("aria-labelledby", "up-next-heading").children(
@@ -240,58 +269,40 @@ const Visuals = (h: H, current: QueueEntry | undefined) =>
     props: { cover: current?.song.artworkUrl ?? null, seed: current === undefined ? "stage" : current.id }
   })
 
+/** The entry on stage, once the live state has arrived. */
+const onStageOf = (result: AsyncResult.AsyncResult<QueueState, never>): QueueEntry | undefined =>
+  AsyncResult.isSuccess(result) ? onStage(result.value.session.stage) : undefined
+
 const statusOf = (result: AsyncResult.AsyncResult<EngineStatus, never>): EngineStatus | undefined =>
   AsyncResult.isSuccess(result) ? result.value : undefined
 
 export const TvShellNoDeps = Html.component({
   name: "TvShell",
   props: Schema.Struct({ joinUrl: Schema.String }),
-  model: Schema.Struct({ showingOffset: Schema.Boolean }),
+  model: Schema.Struct({
+    showingOffset: Schema.Boolean,
+    /** The clock as of the last tick, while a count-in runs; null before the first. */
+    now: Schema.NullOr(Schema.Number)
+  }),
   message: TvShellMessage,
   queries: {
-    queue: {
-      query: LiveQueue,
-      args: () => ({}),
-      onChange: (result) => {
-        if (!AsyncResult.isSuccess(result)) return undefined
-        const head = result.value[0]
-        return TvShellMessage.ChangedQueueHead({
-          head: head === undefined ? null : { id: head.id, videoId: head.song.videoId }
-        })
-      }
-    },
-    playback: {
-      query: PlaybackStatus,
-      args: () => ({}),
-      onChange: (result) => {
-        const playback = statusOf(result)?.playback
-        return playback?._tag === "Ended" ? TvShellMessage.EndedTrack({ trackId: playback.trackId }) : undefined
-      }
-    },
+    queue: { query: LiveQueue, args: () => ({}) },
+    playback: { query: PlaybackStatus, args: () => ({}) },
     lyrics: {
       query: SongLyrics,
       args: ({ queries }) => {
-        const head = AsyncResult.isSuccess(queries.queue) ? queries.queue.value[0] : undefined
-        return head === undefined ? undefined : { videoId: head.song.videoId }
+        const current = onStageOf(queries.queue)
+        return current === undefined ? undefined : { videoId: current.song.videoId }
       }
     }
   },
   // Kiosk state is all live data: nothing worth restoring from history.
   restore: false
 }).make({
-  init: () => ({ showingOffset: false }),
+  init: () => ({ showingOffset: false, now: null }),
   update: {
-    // Until the session flow drives playback, the TV plays whoever is at the
-    // head of the queue, and stops when the queue empties.
-    ChangedQueueHead: ($, { head }) => {
-      const playback = statusOf($.queries.playback)?.playback
-      if (head === null) {
-        return playback === undefined || playback._tag === "Idle" ? $.model : $.run(StopPlayback.make())
-      }
-      if (playback !== undefined && trackIdOf(playback) === head.id) return $.model
-      return $.run(PlayTrack.make({ trackId: head.id, videoId: head.videoId }))
-    },
-    EndedTrack: ($, { trackId }) => $.run(FinishEntry.make({ id: QueueEntryId.make(trackId) })),
+    Ticked: ($, { now }) => $.evolve({ now }),
+    ReportedPlayback: ($, { report }) => $.run(SendPlayerReport.make({ report })),
     PressedKey: ($, { key }) => {
       const unlock = statusOf($.queries.playback)?.suspended === true ? [UnlockAudio.make()] : []
       const deltaMs = avOffsetKeys[key]
@@ -306,28 +317,48 @@ export const TvShellNoDeps = Html.component({
     ReleasedPointer: ($) => $.run(UnlockAudio.make()),
     CompletedWaitBeforeHidingOffset: ($) => $.evolve({ showingOffset: false })
   },
-  subscriptions: ({ queries }) => [
-    HtmlSubscription.onDocument("keydown", ({ key }) => TvShellMessage.PressedKey({ key })),
-    statusOf(queries.playback)?.suspended === true &&
-      HtmlSubscription.onDocument("pointerup", () => TvShellMessage.ReleasedPointer())
-  ],
+  subscriptions: ({ queries }) => {
+    const stage = AsyncResult.isSuccess(queries.queue) ? queries.queue.value.session.stage : undefined
+    return [
+      HtmlSubscription.onDocument("keydown", ({ key }) => TvShellMessage.PressedKey({ key })),
+      statusOf(queries.playback)?.suspended === true &&
+        HtmlSubscription.onDocument("pointerup", () => TvShellMessage.ReleasedPointer()),
+      // The TV plays what's on stage. Each new cue (a new singer, a take, a
+      // pause or resume) restarts this, and following a cue is safe to repeat.
+      stage !== undefined &&
+        Subscription.make("playback", cueDeps(cueOf(stage)), (deps) =>
+          Stream.fromEffect(StageDirector.use((director) => director.follow(cueFromDeps(deps)))).pipe(Stream.drain)
+        ),
+      Subscription.make(
+        "playerReports",
+        Stream.unwrap(StageDirector.useSync((director) => director.reports)).pipe(
+          Stream.map((report) => TvShellMessage.ReportedPlayback({ report }))
+        )
+      ),
+      stage?._tag === "CountIn" &&
+        Subscription.make("countIn", stage.startsAt, () =>
+          Stream.tick("250 millis").pipe(
+            Stream.mapEffect(() => Clock.currentTimeMillis),
+            Stream.map((now) => TvShellMessage.Ticked({ now }))
+          )
+        )
+    ]
+  },
   head: () => [Head.title("Stage")],
   view: (h, model) => {
-    const queue = AsyncResult.isSuccess(h.queries.queue) ? h.queries.queue.value : undefined
+    const current = onStageOf(h.queries.queue)
     const status = statusOf(h.queries.playback)
     return h.main.class("flex h-dvh cursor-none gap-12 overflow-hidden p-12").children(
-      Visuals(h, queue?.[0]),
+      Visuals(h, current),
       h.div.class("flex min-w-0 flex-1 flex-col gap-10").children(
         AsyncResult.match(h.queries.queue, {
           onInitial: () => h.p.class("text-5xl text-white/60").children("Connecting to the karaoke server…"),
           onFailure: () =>
             h.p.attr("role", "alert").class("text-5xl text-red-200").children("Lost the karaoke server. Retrying…"),
-          onSuccess: ({ value: queue }) => {
-            const [current, ...next] = queue
-            return h.div.class("flex flex-col gap-10").children(NowSinging(h, current), UpNext(h, next))
-          }
+          onSuccess: ({ value: state }) =>
+            h.div.class("flex flex-col gap-10").children(NowSinging(h, state, model.now), UpNext(h, upNext(state)))
         }),
-        h.div.class("mt-auto").children(LyricsPanel(h, { entry: queue?.[0], lyrics: h.queries.lyrics, status }))
+        h.div.class("mt-auto").children(LyricsPanel(h, { entry: current, lyrics: h.queries.lyrics, status }))
       ),
       Join(h, h.props.joinUrl),
       model.showingOffset &&
@@ -342,9 +373,10 @@ export const TvShellNoDeps = Html.component({
 
 export const TvShell = TvShellNoDeps.pipe(
   Component.provide(
-    Layer.mergeAll(LiveQueue.layer, SongLyrics.layer, FinishEntry.layer).pipe(
+    Layer.mergeAll(LiveQueue.layer, SongLyrics.layer, SendPlayerReport.layer).pipe(
       Layer.provide(KaraokeApi.layerHttp),
-      Layer.merge(PlaybackLive)
+      // One AudioEngine for the playback status and the stage's director.
+      Layer.merge(StageDirector.layerAudioEngine.pipe(Layer.provideMerge(PlaybackLive)))
     )
   )
 )
