@@ -1,4 +1,4 @@
-import { SongId } from "@karaoke/api"
+import { KeyShift, SongId } from "@karaoke/api"
 import { Schema } from "effect"
 
 /*
@@ -23,6 +23,11 @@ export const TrackRequest = Schema.Struct({
   videoId: SongId,
   /** The recording to try first. Defaults to `instrumental`. */
   prefer: Schema.optional(TrackSource),
+  /**
+   * The key to play it in, in semitones from the song's own. Defaults to 0.
+   * Falls back to the song's own key when the server hasn't rendered it.
+   */
+  keyShift: Schema.optional(KeyShift),
   /** Where to start, in seconds into the song. Defaults to the start. */
   startAtSeconds: Schema.optional(Schema.Finite)
 })
@@ -33,11 +38,19 @@ export const PlaybackState = Schema.TaggedUnion({
   Idle: {},
   /** Fetching and decoding the audio. */
   Loading: { trackId: Schema.String, videoId: SongId },
-  Playing: { trackId: Schema.String, videoId: SongId, source: TrackSource, durationSeconds: Schema.Number },
+  /** `keyShift`: the key it really plays in (0 when the asked-for key wasn't there), for the melody chart. */
+  Playing: {
+    trackId: Schema.String,
+    videoId: SongId,
+    source: TrackSource,
+    keyShift: KeyShift,
+    durationSeconds: Schema.Number
+  },
   Paused: {
     trackId: Schema.String,
     videoId: SongId,
     source: TrackSource,
+    keyShift: KeyShift,
     durationSeconds: Schema.Number,
     positionSeconds: Schema.Number
   },
@@ -71,16 +84,33 @@ export const videoIdOf = (state: PlaybackState): SongId | undefined =>
 /** One place the audio for a track can come from. */
 export interface TrackUrl {
   readonly source: TrackSource
+  /** Semitones from the song's own key. */
+  readonly keyShift: number
   readonly url: string
 }
 
-/** Where to fetch a song's audio from, in the order to try. */
-export const trackUrls = (videoId: SongId, prefer: TrackSource = "instrumental"): ReadonlyArray<TrackUrl> => {
+/**
+ * Where to fetch a song's audio from, in the order to try: in the asked-for
+ * key first (`/karaoke/:videoId/keys/:keyShift/…`), then in its own key.
+ */
+export const trackUrls = (
+  videoId: SongId,
+  prefer: TrackSource = "instrumental",
+  keyShift = 0
+): ReadonlyArray<TrackUrl> => {
   const id = encodeURIComponent(videoId)
-  const original: TrackUrl = { source: "original", url: `/audio/${id}` }
-  return prefer === "instrumental"
-    ? [{ source: "instrumental", url: `/karaoke/${id}/instrumental.m4a` }, original]
-    : [original]
+  const original: TrackUrl = { source: "original", keyShift: 0, url: `/audio/${id}` }
+  const own: ReadonlyArray<TrackUrl> =
+    prefer === "instrumental"
+      ? [{ source: "instrumental", keyShift: 0, url: `/karaoke/${id}/instrumental.m4a` }, original]
+      : [original]
+  if (keyShift === 0) return own
+  const shifted = (source: TrackSource): TrackUrl => ({
+    source,
+    keyShift,
+    url: `/karaoke/${id}/keys/${keyShift}/${source}.m4a`
+  })
+  return [...(prefer === "instrumental" ? [shifted("instrumental")] : []), shifted("original"), ...own]
 }
 
 /** `GET /audio/:videoId/loudness`: the song's measured loudness and playback gain. */

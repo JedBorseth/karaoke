@@ -308,6 +308,9 @@ describe("prep status", () => {
     assert.isFalse(sung({ _tag: "Downloading" }))
     assert.isFalse(sung({ _tag: "Queued" }))
     assert.isFalse(sung({ _tag: "Separating", progress: 0.9 }))
+    // Its turn waits for its key change too, unless that failed (it plays in the original key).
+    assert.isFalse(sung({ _tag: "ChangingKey", progress: 0.5 }))
+    assert.isTrue(sung({ _tag: "KeyFailed", message: "no rubberband" }))
   })
 
   it("compares the prep statuses of two lists of entries", () => {
@@ -319,6 +322,15 @@ describe("prep status", () => {
     )
     assert.isFalse(samePreps(first, [entry("2", B), entry("1", A, { _tag: "Separating", progress: 0.5 })]))
     assert.isFalse(samePreps(first, first.slice(0, 1)))
+    const changing = (progress: number) => [entry("1", A, { _tag: "ChangingKey", progress })]
+    assert.isTrue(samePreps(changing(0.2), changing(0.2)))
+    assert.isFalse(samePreps(changing(0.2), changing(0.3)))
+    assert.isFalse(
+      samePreps(
+        [entry("1", A, { _tag: "KeyFailed", message: "a" })],
+        [entry("1", A, { _tag: "KeyFailed", message: "b" })]
+      )
+    )
   })
 
   it("reads the runner's progress lines", () => {

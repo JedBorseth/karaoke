@@ -3,9 +3,9 @@
 
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
-import { KaraokeApi } from "./Karaoke.ts"
+import { KaraokeApi, KeyChangeUnavailable } from "./Karaoke.ts"
 import { LyricsApi } from "./Lyrics.ts"
-import { Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound } from "./Queue.ts"
+import { Enqueue, EntryOnStage, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound, SetKey } from "./Queue.ts"
 import { MoveEntry, NothingOnStage, NotSinging, PlayerReport, QueueState, SessionState } from "./Session.ts"
 import { CatalogUnavailable, SongNotFound } from "./Song.ts"
 import { SongsApi } from "./SongsApi.ts"
@@ -31,7 +31,7 @@ export class QueueApi extends HttpApiGroup.make("queue")
     HttpApiEndpoint.post("enqueue", "/", {
       payload: Enqueue,
       success: QueueEntry,
-      error: [SongNotFound, CatalogUnavailable]
+      error: [SongNotFound, CatalogUnavailable, KeyChangeUnavailable]
     }),
     HttpApiEndpoint.post("next", "/next", {
       success: QueueEntry,
@@ -48,6 +48,14 @@ export class QueueApi extends HttpApiGroup.make("queue")
       payload: MoveEntry,
       success: HttpApiSchema.NoContent,
       error: QueueEntryNotFound
+    }),
+    // Sing a queued song in another key. Its backing track is moved there
+    // before its turn (prep status `ChangingKey`); not while it is on stage.
+    HttpApiEndpoint.put("setKey", "/:id/key", {
+      params: { id: QueueEntryId },
+      payload: SetKey,
+      success: QueueEntry,
+      error: [QueueEntryNotFound, EntryOnStage, KeyChangeUnavailable]
     })
   )
   .prefix("/queue")

@@ -43,5 +43,12 @@ export const MIGRATIONS: ReadonlyArray<Migration> = [
         sung_at INTEGER NOT NULL
       ) STRICT;
     `
+  },
+  {
+    name: "queue: key shift per entry",
+    sql: `
+      ALTER TABLE queue_entries ADD COLUMN key_shift INTEGER NOT NULL DEFAULT 0;
+      ALTER TABLE queue_sung ADD COLUMN key_shift INTEGER NOT NULL DEFAULT 0;
+    `
   }
 ]

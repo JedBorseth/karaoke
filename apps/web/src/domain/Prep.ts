@@ -2,7 +2,7 @@ import type { PrepStatus } from "@karaoke/api"
 
 export interface PrepLabel {
   readonly text: string
-  /** `working`: on its way; `ready`: backing track ready; `off`: plays with its original vocals. */
+  /** `working`: on its way; `ready`: backing track ready; `off`: plays with its original vocals or key. */
   readonly tone: "working" | "ready" | "off"
 }
 
@@ -24,5 +24,9 @@ export const prepLabel = (prep: PrepStatus | undefined): PrepLabel | undefined =
     case "Failed":
     case "Unavailable":
       return { text: "Original vocals", tone: "off" }
+    case "ChangingKey":
+      return { text: `Changing key… ${Math.floor(prep.progress * 100)}%`, tone: "working" }
+    case "KeyFailed":
+      return { text: "Original key", tone: "off" }
   }
 }

@@ -77,9 +77,11 @@ export const statusesOf = (state: PrepState, now: number): ReadonlyMap<string, P
 const sameStatus = (a: PrepStatus, b: PrepStatus): boolean => {
   switch (a._tag) {
     case "Separating":
-      return b._tag === "Separating" && a.progress === b.progress
+    case "ChangingKey":
+      return b._tag === a._tag && a.progress === b.progress
     case "Failed":
     case "Unavailable":
+    case "KeyFailed":
       return b._tag === a._tag && a.message === b.message
     default:
       return a._tag === b._tag
@@ -117,9 +119,10 @@ export const withPrep = (
   })
 
 /**
- * Whether a queued song can be sung: its backing track is ready, or it never
- * will be (no model, or it failed) and it plays with its original vocals.
- * An entry without a status (no separation at all) can be sung too.
+ * Whether a queued song can be sung: its backing track is ready (in the
+ * entry's key), or it never will be (no model, or it failed) and it plays
+ * with its original vocals or in its original key. An entry without a status
+ * (no separation at all) can be sung too.
  */
 export const readyToSing = (entry: QueueEntry): boolean => {
   if (entry.prep === undefined) return true
@@ -127,10 +130,12 @@ export const readyToSing = (entry: QueueEntry): boolean => {
     case "Ready":
     case "Failed":
     case "Unavailable":
+    case "KeyFailed":
       return true
     case "Downloading":
     case "Queued":
     case "Separating":
+    case "ChangingKey":
       return false
   }
 }

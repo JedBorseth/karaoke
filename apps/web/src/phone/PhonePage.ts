@@ -1,6 +1,7 @@
 import { Command, Component, Head, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import {
+  KeyShift,
   type QueueEntry,
   QueueEntryId,
   QueueEntry as QueueEntrySchema,
@@ -12,6 +13,7 @@ import {
 import { Effect, Layer, Schema } from "effect"
 import { KeyValueStore } from "effect/persistence"
 import { AsyncResult } from "effect/reactivity"
+import { canStepKey, keyLabel, stepKey } from "../domain/Key.ts"
 import { type PrepLabel, prepLabel } from "../domain/Prep.ts"
 import { sameSinger } from "../domain/Queue.ts"
 import { describeStatus, singerStatus, upNext } from "../domain/Session.ts"
@@ -29,6 +31,8 @@ const Notice = Schema.Struct({
 export const PhonePageMessage = UiSchema.TaggedEnum({
   UpdatedSinger: { name: Schema.String },
   UpdatedSearch: { text: Schema.String },
+  /** The key for the next song added, a semitone down (-1) or up (1). */
+  ClickedStepKey: { step: Schema.Literals([-1, 1]) },
   ClickedAddSong: { songId: SongId, title: Schema.String },
   SucceededEnqueueSong: { entry: QueueEntrySchema },
   FailedEnqueueSong: { reason: Schema.String },
@@ -39,14 +43,15 @@ export const PhonePageMessage = UiSchema.TaggedEnum({
   ClickedMoveUp: { id: QueueEntryId },
   ClickedMoveDown: { id: QueueEntryId },
   ClickedRemove: { id: QueueEntryId },
+  ClickedSetEntryKey: { id: QueueEntryId, keyShift: KeyShift },
   SucceededHostControl: {},
   FailedHostControl: { reason: Schema.String }
 })
 export type PhonePageMessage = typeof PhonePageMessage.Type
 
-/** Puts the singer in line with a song. The live queue shows the result. */
+/** Puts the singer in line with a song, in their key. The live queue shows the result. */
 export class EnqueueSong extends Command.Service<EnqueueSong>()("phone/EnqueueSong", {
-  args: { singer: Schema.String, songId: SongId },
+  args: { singer: Schema.String, songId: SongId, keyShift: KeyShift },
   success: PhonePageMessage,
   mode: "queue"
 }) {
@@ -61,13 +66,17 @@ export class EnqueueSong extends Command.Service<EnqueueSong>()("phone/EnqueueSo
                 reason:
                   error._tag === "SongNotFound"
                     ? "That song isn't in the catalog anymore."
-                    : "Couldn't reach the karaoke server. Try again."
+                    : error._tag === "KeyChangeUnavailable"
+                      ? noKeyChange
+                      : "Couldn't reach the karaoke server. Try again."
               })
           })
         )
     )
   )
 }
+
+const noKeyChange = "This karaoke server can't change keys. Add it in the original key."
 
 const StageControlSchema = Schema.Literals(["pause", "resume", "skip", "restart"])
 
@@ -133,6 +142,36 @@ export class RemoveQueueEntry extends Command.Service<RemoveQueueEntry>()("phone
   )
 }
 
+/** Moves a queued entry's song to another key. The live queue shows the result. */
+export class SetEntryKey extends Command.Service<SetEntryKey>()("phone/SetEntryKey", {
+  args: { id: QueueEntryId, keyShift: KeyShift },
+  success: PhonePageMessage,
+  mode: "queue"
+}) {
+  static readonly layer = this.toLayer(
+    KaraokeApi.useSync(
+      (api) =>
+        ({ id, keyShift }) =>
+          api.setKey(id, keyShift).pipe(
+            Effect.match({
+              onSuccess: () => PhonePageMessage.SucceededHostControl(),
+              onFailure: (error) =>
+                PhonePageMessage.FailedHostControl({
+                  reason:
+                    error._tag === "EntryOnStage"
+                      ? "That song is on stage already: its key is set."
+                      : error._tag === "KeyChangeUnavailable"
+                        ? noKeyChange
+                        : error._tag === "QueueEntryNotFound"
+                          ? "That song isn't in the queue anymore."
+                          : "Couldn't reach the karaoke server. Try again."
+                })
+            })
+          )
+    )
+  )
+}
+
 /**
  * Where `id` goes to move one place up (`-1`) or down (`1`) among the singers
  * waiting: the entry to put it before, or null for the end. `undefined`
@@ -172,6 +211,8 @@ const PhonePageDef = Html.component({
   model: Schema.Struct({
     singer: Schema.String,
     search: Schema.String,
+    /** The key for the next song added, in semitones from the song's own. */
+    keyShift: KeyShift,
     notice: Schema.NullOr(Notice)
   }),
   message: PhonePageMessage,
@@ -227,6 +268,58 @@ const PrepBadge = (h: Html.H<PhonePageMessage>, label: PrepLabel | undefined) =>
     .class("mt-1 inline-block rounded-full px-3 py-0.5 text-xs font-semibold whitespace-nowrap", prepTone[label.tone])
     .children(label.text)
 
+const smallKeyButton = (h: Html.H<PhonePageMessage>, label: string, text: string) =>
+  h.button
+    .attrs({ type: "button", "aria-label": label })
+    .class(
+      "flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-line text-base font-bold active:scale-95 disabled:opacity-30"
+    )
+    .children(text)
+
+/**
+ * The entry's key: a badge when it's moved, and for the singer's own entry
+ * a semitone down and up.
+ */
+const EntryKey = (h: Html.H<PhonePageMessage>, entry: QueueEntry, mine: boolean, busy: boolean) => {
+  const badge = h.span
+    .class("inline-block rounded-full bg-glow/20 px-3 py-0.5 text-xs font-semibold whitespace-nowrap text-white/90")
+    .children(keyLabel(entry.keyShift))
+  if (!mine) return entry.keyShift !== 0 && h.span.class("mt-1 mr-2 inline-block").children(badge)
+  const step = (direction: -1 | 1) =>
+    PhonePageMessage.ClickedSetEntryKey({ id: entry.id, keyShift: stepKey(entry.keyShift, direction) })
+  return h.span
+    .attrs({ role: "group", "aria-label": `Key for ${entry.song.title}` })
+    .class("mt-1 mr-2 inline-flex items-center gap-1 align-middle")
+    .children(
+      smallKeyButton(h, `Lower ${entry.song.title} a semitone`, "−")
+        .disabled(busy || !canStepKey(entry.keyShift, -1))
+        .on("click", step(-1)),
+      badge,
+      smallKeyButton(h, `Raise ${entry.song.title} a semitone`, "+")
+        .disabled(busy || !canStepKey(entry.keyShift, 1))
+        .on("click", step(1))
+    )
+}
+
+/** The key for the next song added. */
+const KeyPicker = (h: Html.H<PhonePageMessage>, keyShift: number) =>
+  h.div
+    .attrs({ role: "group", "aria-label": "Key for your song" })
+    .class("mb-3 flex items-center gap-3 rounded-2xl bg-panel px-4 py-2")
+    .children(
+      h.span.class("flex-1 text-sm text-white/60").children("Sing it in"),
+      iconButton(h, "Key down a semitone", "−")
+        .disabled(!canStepKey(keyShift, -1))
+        .on("click", PhonePageMessage.ClickedStepKey({ step: -1 })),
+      h.span
+        .attrs({ "aria-live": "polite" })
+        .class("w-28 text-center font-semibold", keyShift === 0 ? "text-white/80" : "text-spot")
+        .children(keyLabel(keyShift)),
+      iconButton(h, "Key up a semitone", "+")
+        .disabled(!canStepKey(keyShift, 1))
+        .on("click", PhonePageMessage.ClickedStepKey({ step: 1 }))
+    )
+
 const QueueRow = (
   h: Html.H<PhonePageMessage>,
   entry: QueueEntry,
@@ -245,6 +338,7 @@ const QueueRow = (
         .children(
           h.p.class("truncate font-semibold").children(mine ? `${entry.singer} (you)` : entry.singer),
           h.p.class("truncate text-sm text-white/60").children(`${entry.song.title} · ${songByline(entry.song)}`),
+          EntryKey(h, entry, mine, busy),
           PrepBadge(h, prepLabel(entry.prep))
         ),
       iconButton(h, `Move ${entry.singer}'s ${entry.song.title} up`, "↑")
@@ -317,7 +411,11 @@ const liveState = (result: AsyncResult.AsyncResult<QueueState, unknown>) =>
 const phonePageView = PhonePageDef.view((h, model) => {
   const state: QueueState | undefined = AsyncResult.isSuccess(h.queries.queue) ? h.queries.queue.value : undefined
   const status = state === undefined ? undefined : singerStatus(state, model.singer)
-  const busy = h.isRunning(ControlStage) || h.isRunning(MoveQueueEntry) || h.isRunning(RemoveQueueEntry)
+  const busy =
+    h.isRunning(ControlStage) ||
+    h.isRunning(MoveQueueEntry) ||
+    h.isRunning(RemoveQueueEntry) ||
+    h.isRunning(SetEntryKey)
 
   return h.main.class("mx-auto flex min-h-dvh max-w-xl flex-col gap-8 px-4 pt-6 pb-16").children(
     h.header.children(
@@ -366,6 +464,7 @@ const phonePageView = PhonePageDef.view((h, model) => {
         .class("mb-3 w-full rounded-2xl border border-line bg-panel px-4 py-3 text-lg outline-none focus:border-spot")
         .value(model.search)
         .on("input", ({ value }) => PhonePageMessage.UpdatedSearch({ text: value })),
+      KeyPicker(h, model.keyShift),
       AsyncResult.match(h.queries.songs, {
         onInitial: () => h.p.class("text-white/60").children("Loading songs…"),
         onFailure: () => h.p.attr("role", "alert").class("text-red-200").children("Couldn't load songs."),
@@ -416,19 +515,30 @@ const moveBy = (state: QueueState | undefined, id: QueueEntryId, direction: -1 |
 }
 
 export const PhonePageNoDeps = PhonePageDef.make({
-  init: ($) => ({ singer: $.props.initialSinger, search: "", notice: null }),
+  init: ($) => ({ singer: $.props.initialSinger, search: "", keyShift: 0, notice: null }),
   update: {
     UpdatedSinger: ($, { name }) => $.evolve({ singer: name }),
     UpdatedSearch: ($, { text }) => $.evolve({ search: text }),
+    ClickedStepKey: ($, { step }) => $.evolve({ keyShift: stepKey($.model.keyShift, step) }),
     ClickedAddSong: ($, { songId }) => {
       const singer = $.model.singer.trim()
       if (singer === "") {
         return $.evolve({ notice: { tone: "error", text: "Enter your name first." } })
       }
-      return $.evolve({ notice: null }).run(EnqueueSong.make({ singer, songId }), SaveSingerName.make({ name: singer }))
+      return $.evolve({ notice: null }).run(
+        EnqueueSong.make({ singer, songId, keyShift: $.model.keyShift }),
+        SaveSingerName.make({ name: singer })
+      )
     },
+    // The next song starts in the original key again.
     SucceededEnqueueSong: ($, { entry }) =>
-      $.evolve({ notice: { tone: "success", text: `Added “${entry.song.title}”. See you on stage!` } }),
+      $.evolve({
+        keyShift: 0,
+        notice: {
+          tone: "success",
+          text: `Added “${entry.song.title}”${entry.keyShift === 0 ? "" : ` (${keyLabel(entry.keyShift)})`}. See you on stage!`
+        }
+      }),
     FailedEnqueueSong: ($, { reason }) => $.evolve({ notice: { tone: "error", text: reason } }),
     ClickedPause: ($) => $.evolve({ notice: null }).run(ControlStage.make({ control: "pause" })),
     ClickedResume: ($) => $.evolve({ notice: null }).run(ControlStage.make({ control: "resume" })),
@@ -443,6 +553,7 @@ export const PhonePageNoDeps = PhonePageDef.make({
       return move === undefined ? $.model : $.evolve({ notice: null }).run(move)
     },
     ClickedRemove: ($, { id }) => $.evolve({ notice: null }).run(RemoveQueueEntry.make({ id })),
+    ClickedSetEntryKey: ($, { id, keyShift }) => $.evolve({ notice: null }).run(SetEntryKey.make({ id, keyShift })),
     // The live queue shows what changed.
     SucceededHostControl: ($) => $.model,
     FailedHostControl: ($, { reason }) => $.evolve({ notice: { tone: "error", text: reason } })
@@ -459,7 +570,8 @@ export const PhonePage = PhonePageNoDeps.pipe(
       EnqueueSong.layer,
       ControlStage.layer,
       MoveQueueEntry.layer,
-      RemoveQueueEntry.layer
+      RemoveQueueEntry.layer,
+      SetEntryKey.layer
     ).pipe(Layer.provide(KaraokeApi.layerHttp), Layer.merge(SaveSingerName.layer))
   )
 )

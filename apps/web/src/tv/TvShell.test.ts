@@ -49,7 +49,7 @@ const status = (playback: PlaybackState, overrides: Partial<EngineStatus> = {}):
 })
 const idle = status({ _tag: "Idle" })
 const playing = (trackId: string, videoId = africa.videoId): EngineStatus =>
-  status({ _tag: "Playing", trackId, videoId, source: "original", durationSeconds: 240 })
+  status({ _tag: "Playing", trackId, videoId, source: "original", keyShift: 0, durationSeconds: 240 })
 
 const africaLyrics: Lyrics = {
   text: "I hear the drums echoing tonight\nBut she hears only whispers",
@@ -255,7 +255,7 @@ describe("TvShell", () => {
         .loadFailed("lyrics", "NotFound")
         .loadFailed("chart", "NotReady")
       assert.deepStrictEqual(s.subscriptions.slice(1), [
-        `playback:${JSON.stringify([jed.id, 1, africa.videoId, 0, 8_000, false, true]).slice(1, -1)}`,
+        `playback:${JSON.stringify([jed.id, 1, africa.videoId, 0, 0, 8_000, false, true]).slice(1, -1)}`,
         "playerReports",
         "countIn:8000"
       ])
@@ -271,6 +271,55 @@ describe("TvShell", () => {
     assert.strictEqual(countdownSeconds(8_000, 8_000), 0)
     assert.strictEqual(countdownSeconds(8_000, 9_000), 0)
   })
+
+  it.effect("shows each singer's key, and says when the song plays in its own key after all", () =>
+    Effect.gen(function* () {
+      const jed = entry("e1", "Jed", africa, { _tag: "Ready" }, 2)
+      const ana = entry("e2", "Ana", prayer, { _tag: "ChangingKey", progress: 0.6 }, -3)
+      const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
+      s.expectMount(idleMount)
+        .loaded("playback", idle)
+        .loaded("queue", singing([jed, ana]))
+        .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
+        .loadFailed("lyrics", "NotFound")
+        .loadFailed("chart", "NotReady")
+        .expect(Locator.inside(nowSinging, Locator.text("Key +2")))
+        .toExist()
+        .expect(Locator.inside(upNext, Locator.text("Key −3")))
+        .toExist()
+        .expect(Locator.inside(upNext, Locator.text("Changing key… 60%")))
+        .toExist()
+        .expect(HtmlLocator.role("status"))
+        .toBeAbsent()
+        // The TV couldn't fetch the song in that key, so it plays the original key.
+        .loaded(
+          "playback",
+          status({
+            _tag: "Playing",
+            trackId: "e1/1",
+            videoId: africa.videoId,
+            source: "instrumental",
+            keyShift: 0,
+            durationSeconds: 240
+          })
+        )
+        .expect(HtmlLocator.role("status"))
+        .toHaveText("Playing in the original key")
+        .loaded(
+          "playback",
+          status({
+            _tag: "Playing",
+            trackId: "e1/1",
+            videoId: africa.videoId,
+            source: "instrumental",
+            keyShift: 2,
+            durationSeconds: 240
+          })
+        )
+        .expect(HtmlLocator.role("status"))
+        .toBeAbsent()
+    })
+  )
 
   it.effect("says why a song couldn't play", () =>
     Effect.gen(function* () {

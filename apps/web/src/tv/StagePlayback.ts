@@ -31,10 +31,12 @@ export type PlayerEvent =
   | { readonly _tag: "Ended"; readonly trackId: string }
   | { readonly _tag: "Failed"; readonly trackId: string; readonly reason: string }
 
-/** One play of a song: the caller's name for it, the song, and where to start. */
+/** One play of a song: the caller's name for it, the song, its key, and where to start. */
 export interface StageTrack {
   readonly trackId: string
   readonly videoId: SongId
+  /** Semitones from the song's own key (the queue entry's `keyShift`). */
+  readonly keyShift: number
   readonly fromSeconds: number
 }
 
@@ -61,9 +63,9 @@ export class StagePlayer extends Context.Service<
       const engine = yield* AudioEngine
       const playbacks = engine.changes.pipe(Stream.map((status) => status.playback))
       return StagePlayer.of({
-        play: ({ trackId, videoId, fromSeconds }) =>
+        play: ({ trackId, videoId, keyShift, fromSeconds }) =>
           Effect.gen(function* () {
-            yield* engine.play({ trackId, videoId, startAtSeconds: fromSeconds })
+            yield* engine.play({ trackId, videoId, keyShift, startAtSeconds: fromSeconds })
             // `changes` starts with the status now, so the outcome can't slip past.
             const outcome = yield* playbacks.pipe(
               Stream.filter((state) => state._tag !== "Idle" && state._tag !== "Loading" && state.trackId === trackId),
@@ -116,6 +118,8 @@ export interface Cue {
   readonly entryId: QueueEntryId
   readonly take: number
   readonly videoId: SongId
+  /** The key the singer asked for. It can't change while they're on stage. */
+  readonly keyShift: number
   readonly seconds: number
   readonly at: number
   readonly paused: boolean
@@ -130,6 +134,7 @@ export const cueOf = (stage: Stage): Cue | undefined => {
         entryId: stage.entry.id,
         take: stage.take,
         videoId: stage.entry.song.videoId,
+        keyShift: stage.entry.keyShift,
         seconds: 0,
         at: stage.startsAt,
         paused: false,
@@ -140,6 +145,7 @@ export const cueOf = (stage: Stage): Cue | undefined => {
         entryId: stage.entry.id,
         take: stage.take,
         videoId: stage.entry.song.videoId,
+        keyShift: stage.entry.keyShift,
         ...stage.position,
         countIn: false
       }
@@ -150,10 +156,12 @@ export const cueOf = (stage: Stage): Cue | undefined => {
 }
 
 /** A cue as Subscription deps (`null` for none), which only take plain values. */
-export type CueDeps = readonly [string, number, string, number, number, boolean, boolean] | null
+export type CueDeps = readonly [string, number, string, number, number, number, boolean, boolean] | null
 
 export const cueDeps = (cue: Cue | undefined): CueDeps =>
-  cue === undefined ? null : [cue.entryId, cue.take, cue.videoId, cue.seconds, cue.at, cue.paused, cue.countIn]
+  cue === undefined
+    ? null
+    : [cue.entryId, cue.take, cue.videoId, cue.keyShift, cue.seconds, cue.at, cue.paused, cue.countIn]
 
 export const cueFromDeps = (deps: CueDeps): Cue | undefined =>
   deps === null
@@ -162,10 +170,11 @@ export const cueFromDeps = (deps: CueDeps): Cue | undefined =>
         entryId: QueueEntryIdSchema.make(deps[0]),
         take: deps[1],
         videoId: SongIdSchema.make(deps[2]),
-        seconds: deps[3],
-        at: deps[4],
-        paused: deps[5],
-        countIn: deps[6]
+        keyShift: deps[3],
+        seconds: deps[4],
+        at: deps[5],
+        paused: deps[6],
+        countIn: deps[7]
       }
 
 /** How often the TV tells the server where the song is while it plays. */
@@ -224,7 +233,12 @@ export class StageDirector extends Context.Service<
             const from = cue.countIn ? 0 : positionAt(cue, now)
             const played = yield* Effect.result(
               restore(
-                player.play({ trackId: trackIdOf(cue.entryId, cue.take), videoId: cue.videoId, fromSeconds: from })
+                player.play({
+                  trackId: trackIdOf(cue.entryId, cue.take),
+                  videoId: cue.videoId,
+                  keyShift: cue.keyShift,
+                  fromSeconds: from
+                })
               )
             )
             if (played._tag === "Failure") return yield* fail(current, played.failure.reason)

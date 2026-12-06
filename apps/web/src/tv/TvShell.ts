@@ -12,6 +12,7 @@ import {
 import { Clock, Effect, Layer, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { isLoopback } from "../domain/JoinUrl.ts"
+import { keyLabel } from "../domain/Key.ts"
 import { chartLines, type TimedLine, timedLines } from "../domain/LyricTiming.ts"
 import type { EngineStatus } from "../domain/Playback.ts"
 import { type PrepLabel, prepLabel } from "../domain/Prep.ts"
@@ -87,7 +88,11 @@ const SongCard = (h: H, entry: QueueEntry) =>
         .children(
           h.h2.class("truncate text-8xl font-black text-spot").children(entry.singer),
           h.p.class("mt-4 truncate text-5xl font-bold").children(entry.song.title),
-          h.p.class("mt-2 truncate text-4xl text-white/70").children(songByline(entry.song))
+          h.p.class("mt-2 truncate text-4xl text-white/70").children(songByline(entry.song)),
+          entry.keyShift !== 0 &&
+            h.p
+              .class("mt-4 inline-block rounded-full bg-glow/30 px-6 py-1 text-3xl font-bold")
+              .children(keyLabel(entry.keyShift))
         )
     )
 
@@ -163,6 +168,8 @@ const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>) =>
                     .class("h-12 w-12 shrink-0 rounded-lg object-cover"),
                 h.span.class("shrink-0 font-bold").children(entry.singer),
                 h.span.class("min-w-0 truncate text-white/60").children(entry.song.title),
+                entry.keyShift !== 0 &&
+                  h.span.class("shrink-0 text-2xl font-semibold text-glow").children(keyLabel(entry.keyShift)),
                 Prep(h, "ml-auto text-2xl", prepLabel(entry.prep))
               )
           ),
@@ -201,16 +208,25 @@ const LyricLines = (h: H, lines: ReadonlyArray<TimedLine>) =>
     )
 
 /** The engine's state in a few words, or nothing while it plays normally. */
-const playbackNote = (status: EngineStatus | undefined): string | undefined => {
+const playbackNote = (status: EngineStatus | undefined, entry: QueueEntry): string | undefined => {
   if (status === undefined) return undefined
   if (status.suspended) return "Press any key or click to turn the sound on"
-  switch (status.playback._tag) {
+  const { playback } = status
+  // The asked-for key wasn't there, so the song plays in its own.
+  if (
+    (playback._tag === "Playing" || playback._tag === "Paused") &&
+    playback.trackId.startsWith(`${entry.id}/`) &&
+    playback.keyShift !== entry.keyShift
+  ) {
+    return playback._tag === "Paused" ? "Paused · original key" : "Playing in the original key"
+  }
+  switch (playback._tag) {
     case "Loading":
       return "Getting the song ready…"
     case "Paused":
       return "Paused"
     case "Failed":
-      return `Couldn't play this song: ${status.playback.reason}`
+      return `Couldn't play this song: ${playback.reason}`
     default:
       return undefined
   }
@@ -241,7 +257,7 @@ const LyricsPanel = (
 ) => {
   const { entry, lyrics, chart, status } = options
   const lines = entry === undefined ? [] : lyricLinesOf(entry, lyrics, chart)
-  const note = entry === undefined ? undefined : playbackNote(status)
+  const note = entry === undefined ? undefined : playbackNote(status, entry)
   return h.section
     .attr("aria-label", "Lyrics")
     .class("lyrics-panel flex flex-col gap-6 rounded-3xl bg-panel/80 px-12 py-10")

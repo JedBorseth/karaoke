@@ -14,6 +14,8 @@ import { Catalog, SEED_SONGS } from "../src/catalog/index.ts"
 import { ApiRoutes, QueueHandlers } from "../src/http.ts"
 import type { SongChart } from "../src/karaoke/chart.ts"
 import { ChartLyrics } from "../src/karaoke/charts.ts"
+import { KaraokeJobs } from "../src/karaoke/jobs.ts"
+import { KeyShifts } from "../src/karaoke/keyService.ts"
 import { KaraokeHandlers } from "../src/karaoke/routes.ts"
 import { KaraokePrep, KaraokePrepLive } from "../src/karaoke/service.ts"
 import { withPrep } from "../src/karaoke/status.ts"
@@ -99,6 +101,7 @@ const TestLayer = Layer.mergeAll(QueueHandlers, KaraokeHandlers).pipe(
   Layer.provide(Queue.layerMemory),
   Layer.provide(Catalog.makeMemoryLayer(SEED_SONGS)),
   Layer.provide(FakePrepLayer),
+  Layer.provide(KeyShifts.layerNone),
   Layer.provideMerge(FakeStatusesLayer),
   // Node's platform, so tracks are served from real files.
   Layer.provideMerge(NodeHttpServer.layerHttpServices)
@@ -326,6 +329,7 @@ describe("KaraokePrepLive", () => {
         Layer.provide(Catalog.makeMemoryLayer(SEED_SONGS)),
         Layer.provide(NoAudio),
         Layer.provide(ChartLyrics.layerNone),
+        Layer.provide(KaraokeJobs.layer),
         Layer.provide(
           ConfigProvider.layer(ConfigProvider.fromEnv({ env: { KARAOKE_DATA_DIR: dataDir, KARAOKE_DEVICE: "cpu" } }))
         ),

@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest"
-import type { PlayerReport } from "@karaoke/api"
+import { type PlayerReport, QueueEntry } from "@karaoke/api"
 import { Context, Effect, Fiber, Layer, PubSub, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { africa, believin, entry } from "../testing/fixtures.ts"
@@ -42,9 +42,10 @@ class FakePlayer extends Context.Service<
       const fake = yield* FakePlayer
       const record = (command: string) => Effect.sync(() => fake.commands.push(command))
       return StagePlayer.of({
-        play: ({ videoId, fromSeconds }) =>
+        play: ({ videoId, keyShift, fromSeconds }) =>
           Effect.suspend(() => {
-            if (!fake.failNextPlay) return record(`play ${videoId} ${fromSeconds}`)
+            const key = keyShift === 0 ? "" : ` key ${keyShift}`
+            if (!fake.failNextPlay) return record(`play ${videoId} ${fromSeconds}${key}`)
             fake.failNextPlay = false
             return Effect.fail(new PlaybackFailed({ reason: "autoplay blocked" }))
           }),
@@ -65,6 +66,7 @@ const countIn: Cue = {
   entryId: jed.id,
   take: 1,
   videoId: jed.song.videoId,
+  keyShift: 0,
   seconds: 0,
   at: 8_000,
   paused: false,
@@ -89,8 +91,22 @@ describe("cues", () => {
     assert.deepStrictEqual(cueFromDeps(cueDeps(cue)), countIn)
     assert.deepStrictEqual(
       cueOf({ _tag: "Singing", entry: jed, take: 2, position: { seconds: 12, at: 5_000, paused: true } }),
-      { entryId: jed.id, take: 2, videoId: jed.song.videoId, seconds: 12, at: 5_000, paused: true, countIn: false }
+      {
+        entryId: jed.id,
+        take: 2,
+        videoId: jed.song.videoId,
+        keyShift: 0,
+        seconds: 12,
+        at: 5_000,
+        paused: true,
+        countIn: false
+      }
     )
+    // The singer's key goes with the cue to the player.
+    const lower = new QueueEntry({ ...jed, keyShift: -3 })
+    const shiftedCue = cueOf({ _tag: "CountIn", entry: lower, take: 1, startsAt: 8_000 })
+    assert.strictEqual(shiftedCue?.keyShift, -3)
+    assert.strictEqual(cueFromDeps(cueDeps(shiftedCue))?.keyShift, -3)
     assert.isUndefined(cueOf({ _tag: "Idle" }))
     assert.isUndefined(cueOf({ _tag: "Results", entry: jed, take: 1, until: 0 }))
     assert.isNull(cueDeps(undefined))
@@ -129,6 +145,17 @@ describe("StageDirector", () => {
       // The same take again (a re-sent state) changes nothing.
       yield* director.follow({ ...countIn, countIn: false, seconds: 0, at: 8_000 })
       assert.deepStrictEqual(fake.commands, [`play ${jed.song.videoId} 0`])
+    }).pipe(Effect.provide(TestLayer))
+  )
+
+  it.effect("plays the song in the singer's key", () =>
+    Effect.gen(function* () {
+      const director = yield* StageDirector
+      const fake = yield* FakePlayer
+      const following = yield* Effect.forkChild(director.follow({ ...countIn, keyShift: 2 }))
+      yield* TestClock.adjust(8_000)
+      yield* Fiber.join(following)
+      assert.deepStrictEqual(fake.commands, [`play ${jed.song.videoId} 0 key 2`])
     }).pipe(Effect.provide(TestLayer))
   )
 

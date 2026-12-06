@@ -34,6 +34,7 @@ import {
   parseGpus,
   pickDevice
 } from "./device.ts"
+import { KaraokeJobs } from "./jobs.ts"
 import { checkModel, KARAOKE_MODEL } from "./model.ts"
 import { RunnerArgsJson } from "./runnerArgs.ts"
 import {
@@ -162,6 +163,7 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
     const store = yield* AudioStore
     const queue = yield* Queue
     const lyrics = yield* ChartLyrics
+    const jobs = yield* KaraokeJobs
 
     const dataDir = yield* Config.String("KARAOKE_DATA_DIR").pipe(Config.withDefault("./data"))
     const directory = path.resolve(dataDir, "karaoke")
@@ -356,13 +358,18 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
           .pipe(
             Effect.mapError((error) => new SeparationError({ message: `The song's audio is gone: ${error.message}` }))
           )
-        yield* roomToRun
-        yield* cache.dropPart(videoId)
-        yield* fs
-          .makeDirectory(cache.partFolder(videoId), { recursive: true })
-          .pipe(Effect.mapError((error) => new SeparationError({ message: error.message })))
-        yield* setProgress(videoId, 0)
-        const used = yield* runSeparation(videoId, model, song)
+        // Key changes take turns with separation (`KaraokeJobs`).
+        const used = yield* jobs.run(
+          Effect.gen(function* () {
+            yield* roomToRun
+            yield* cache.dropPart(videoId)
+            yield* fs
+              .makeDirectory(cache.partFolder(videoId), { recursive: true })
+              .pipe(Effect.mapError((error) => new SeparationError({ message: error.message })))
+            yield* setProgress(videoId, 0)
+            return yield* runSeparation(videoId, model, song)
+          })
+        )
         yield* cache
           .keep(videoId, Date.now(), used)
           .pipe(Effect.mapError((message) => new SeparationError({ message })))

@@ -12,7 +12,8 @@ import {
   PhonePageMessage,
   PhonePageNoDeps,
   RemoveQueueEntry,
-  SaveSingerName
+  SaveSingerName,
+  SetEntryKey
 } from "./PhonePage.ts"
 
 const nameField = HtmlLocator.role("textbox", { name: "Your name" })
@@ -33,7 +34,7 @@ describe("PhonePage", () => {
         .send(PhonePageMessage.ClickedAddSong({ songId: africa.videoId, title: africa.title }))
         .expectExact(EnqueueSong, SaveSingerName)
       // The name is trimmed for the queue and for the next visit.
-      assert.deepStrictEqual(s.pending[0]?.command.args, { singer: "Jed", songId: africa.videoId })
+      assert.deepStrictEqual(s.pending[0]?.command.args, { singer: "Jed", songId: africa.videoId, keyShift: 0 })
       assert.deepStrictEqual(s.pending[1]?.command.args, { name: "Jed" })
       assert.isNull(s.model.notice)
       s.resolve(SaveSingerName, Component.noop).resolve(
@@ -171,6 +172,86 @@ describe("PhonePage", () => {
         .expectExact(RemoveQueueEntry)
       assert.deepStrictEqual(s.pending[0]?.command.args, { id: ana.id })
       s.resolve(RemoveQueueEntry, PhonePageMessage.SucceededHostControl())
+    })
+  )
+})
+
+describe("PhonePage keys", () => {
+  const keyDown = HtmlLocator.role("button", { name: "Key down a semitone" })
+  const keyUp = HtmlLocator.role("button", { name: "Key up a semitone" })
+  const picker = HtmlLocator.role("group", { name: "Key for your song" })
+
+  it.effect("scene: picks a key for the next song, then starts from the original key again", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(PhonePageNoDeps, { initialSinger: "Jed" })
+      s.loaded("songs", [africa])
+        .loaded("queue", queueState([]))
+        .expect(Locator.inside(picker, Locator.text("Original key")))
+        .toExist()
+        .click(keyDown)
+        .click(keyDown)
+        .click(keyDown)
+        .click(keyDown)
+        .click(keyUp)
+        .expect(Locator.inside(picker, Locator.text("Key −3")))
+        .toExist()
+        .click(addAfrica)
+        .expectExact(EnqueueSong, SaveSingerName)
+      assert.deepStrictEqual(s.pending[0]?.command.args, { singer: "Jed", songId: africa.videoId, keyShift: -3 })
+      s.resolve(SaveSingerName, Component.noop)
+        .resolve(
+          EnqueueSong,
+          PhonePageMessage.SucceededEnqueueSong({ entry: entry("e1", "Jed", africa, undefined, -3) })
+        )
+        .expect(Locator.text("Added “Africa” (Key −3). See you on stage!"))
+        .toExist()
+        .expect(Locator.inside(picker, Locator.text("Original key")))
+        .toExist()
+    })
+  )
+
+  it.effect("story: keeps the key within six semitones either way", () =>
+    Effect.gen(function* () {
+      const s = yield* Story.make(PhonePageNoDeps, { initialSinger: "Jed" })
+      s.loaded("songs", []).loaded("queue", queueState([]))
+      for (let i = 0; i < 8; i++) s.send(PhonePageMessage.ClickedStepKey({ step: 1 }))
+      assert.strictEqual(s.model.keyShift, 6)
+      for (let i = 0; i < 14; i++) s.send(PhonePageMessage.ClickedStepKey({ step: -1 }))
+      assert.strictEqual(s.model.keyShift, -6)
+    })
+  )
+
+  it.effect("scene: changes the key of your own queued song, and shows others' keys", () =>
+    Effect.gen(function* () {
+      const josh = entry("e1", "Josh", believin)
+      const ana = entry("e2", "Ana", prayer, { _tag: "ChangingKey", progress: 0.3 }, 2)
+      const jed = entry("e3", "Jed", africa, { _tag: "Ready" }, -1)
+      const queue = HtmlLocator.role("list", { name: "Queue" })
+      const s = yield* HtmlScene.make(PhonePageNoDeps, { initialSinger: "Jed" })
+      s.loaded("songs", [])
+        .loaded("queue", singing([josh, ana, jed]))
+        .expect(Locator.inside(queue, Locator.text("Key +2")))
+        .toExist()
+        .expect(Locator.inside(queue, Locator.text("Changing key… 30%")))
+        .toExist()
+        // Only your own song has key buttons.
+        .expect(HtmlLocator.role("group", { name: "Key for Livin' on a Prayer" }))
+        .toBeAbsent()
+        .expect(Locator.inside(HtmlLocator.role("group", { name: "Key for Africa" }), Locator.text("Key −1")))
+        .toExist()
+        .click(HtmlLocator.role("button", { name: "Raise Africa a semitone" }))
+        .expectExact(SetEntryKey)
+      assert.deepStrictEqual(s.pending[0]?.command.args, { id: jed.id, keyShift: 0 })
+      s.resolve(
+        SetEntryKey,
+        PhonePageMessage.FailedHostControl({ reason: "That song is on stage already: its key is set." })
+      )
+        .expect(HtmlLocator.role("alert"))
+        .toHaveText("That song is on stage already: its key is set.")
+        .click(HtmlLocator.role("button", { name: "Lower Africa a semitone" }))
+        .expectExact(SetEntryKey)
+      assert.deepStrictEqual(s.pending[0]?.command.args, { id: jed.id, keyShift: -2 })
+      s.resolve(SetEntryKey, PhonePageMessage.SucceededHostControl())
     })
   )
 })

@@ -24,12 +24,13 @@ export const africa = song("FTQbiNvZqaY", "Africa", "Toto")
 export const believin = song("1k8craCGpgs", "Don't Stop Believin'", "Journey")
 export const prayer = song("lDK9QqIzhwk", "Livin' on a Prayer", "Bon Jovi")
 
-export const entry = (id: string, singer: string, forSong: Song, prep?: PrepStatus) =>
+export const entry = (id: string, singer: string, forSong: Song, prep?: PrepStatus, keyShift = 0) =>
   new QueueEntry({
     id: QueueEntryId.make(id),
     singer,
     song: forSong,
     queuedAt: DateTime.makeUnsafe("2026-12-06T20:00:00Z"),
+    keyShift,
     ...(prep !== undefined ? { prep } : {})
   })
 

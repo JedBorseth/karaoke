@@ -46,7 +46,8 @@ const plain = (entry: QueueEntry) => ({
   id: entry.id,
   singer: entry.singer,
   song: entry.song,
-  queuedAt: DateTime.toEpochMillis(entry.queuedAt)
+  queuedAt: DateTime.toEpochMillis(entry.queuedAt),
+  keyShift: entry.keyShift
 })
 const plainSung = (sung: SungSong) => ({ ...plain(sung.entry), sungAt: DateTime.toEpochMillis(sung.sungAt) })
 
@@ -191,6 +192,29 @@ for (const [name, layer] of Object.entries(queueLayers)) {
         assert.strictEqual((yield* queue.sing(b.id).pipe(Effect.flip))._tag, "QueueEntryNotFound")
       }).pipe(Effect.provide(layer))
     )
+
+    it.effect("keeps each entry's key, and changes it", () =>
+      Effect.gen(function* () {
+        const queue = yield* Queue
+        const a = yield* queue.enqueue({ singer: "Ana", songId: bohemian, keyShift: -3 })
+        const b = yield* queue.enqueue({ singer: "Ben", songId: africa })
+        assert.strictEqual(a.keyShift, -3)
+        assert.strictEqual(b.keyShift, 0)
+
+        const changed = yield* queue.setKey(b.id, 2)
+        assert.strictEqual(changed.keyShift, 2)
+        assert.strictEqual(changed.id, b.id)
+        assert.deepStrictEqual(
+          (yield* queue.list).map((entry) => entry.keyShift),
+          [-3, 2]
+        )
+        const missing = yield* queue.setKey(QueueEntryId.make("nope"), 1).pipe(Effect.flip)
+        assert.strictEqual(missing._tag, "QueueEntryNotFound")
+
+        yield* queue.next
+        assert.strictEqual((yield* queue.recentlySung)[0]?.entry.keyShift, -3)
+      }).pipe(Effect.provide(layer))
+    )
   })
 }
 
@@ -229,9 +253,10 @@ describe("Queue (sqlite file)", () => {
 
       const before = yield* Effect.gen(function* () {
         const queue = yield* Queue
-        const first = yield* queue.enqueue({ singer: "Ana", songId: bohemian })
+        const first = yield* queue.enqueue({ singer: "Ana", songId: bohemian, keyShift: 4 })
         yield* TestClock.adjust("1 minute")
-        yield* queue.enqueue({ singer: "Ben", songId: africa })
+        const ben = yield* queue.enqueue({ singer: "Ben", songId: africa })
+        yield* queue.setKey(ben.id, -6)
         yield* queue.enqueue({ singer: "Cy", songId: hello })
         yield* queue.next
         return {
@@ -287,6 +312,37 @@ describe("Queue (sqlite file)", () => {
         const queue = yield* Queue
         assert.deepStrictEqual((yield* queue.list).map(plain), [plain(kept)])
       }).pipe(Effect.provide(open()))
+    })
+  )
+
+  it.effect("brings back an entry queued before key changes in the song's own key", () =>
+    Effect.gen(function* () {
+      const file = join(yield* tempDir, DATABASE_FILE)
+      const first = MIGRATIONS[0]
+      const song = Songs[1]
+      if (first === undefined || song === undefined) return yield* Effect.die("Missing fixtures")
+      // A database as the first release left it.
+      const db = new DatabaseSync(file)
+      db.exec(first.sql)
+      db.exec("PRAGMA user_version = 1")
+      db.prepare("INSERT INTO queue_entries (id, position, singer, song, queued_at) VALUES (?, ?, ?, ?, ?)").run(
+        "old",
+        1,
+        "Ana",
+        Schema.encodeSync(Schema.fromJsonString(Schema.toCodecJson(Song)))(song),
+        0
+      )
+      db.close()
+
+      yield* Effect.gen(function* () {
+        const queue = yield* Queue
+        assert.deepStrictEqual(
+          (yield* queue.list).map((entry) => [entry.id, entry.keyShift]),
+          [["old", 0]]
+        )
+      }).pipe(
+        Effect.provide(Queue.layerSqlite.pipe(Layer.provide(TestCatalog), Layer.provide(Database.layerFile(file))))
+      )
     })
   )
 })
