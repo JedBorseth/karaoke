@@ -18,13 +18,13 @@ pnpm lint:fix     # apply formatting and safe lint fixes
 
 ## Layout
 
+pnpm workspace:
+
 ```
-src/
-  domain/   Schemas + tagged errors (Song, QueueEntry, ...)
-  api/      HttpApi definition — shared with clients, no server code
-  server/   Services (Songs, Queue) and HTTP handlers
-  main.ts   Node entrypoint
-test/       HttpApi tests (in-memory typed client, no server)
+packages/api/   @karaoke/api: the HttpApi contract, schemas and errors,
+                shared by the server and every client
+apps/server/    @karaoke/server: Effect services (Songs, Queue), HTTP handlers,
+                Node entrypoint (src/main.ts) and HttpApi tests (test/)
 ```
 
 ## Endpoints

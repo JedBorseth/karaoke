@@ -1,5 +1,5 @@
+import { type CreateSong, Song, SongId, SongNotFound } from "@karaoke/api"
 import { Context, Effect, Layer } from "effect"
-import { type CreateSong, Song, SongId, SongNotFound } from "../domain/Song.ts"
 
 export class Songs extends Context.Service<
   Songs,

@@ -1,6 +1,6 @@
+import { Api } from "@karaoke/api"
 import { Effect, Layer } from "effect"
 import { HttpApiBuilder, HttpApiScalar } from "effect/http-api"
-import { Api } from "../api/Api.ts"
 import { Queue } from "./Queue.ts"
 import { Songs } from "./Songs.ts"
 

@@ -1,11 +1,9 @@
 import { assert, layer } from "@effect/vitest"
+import { Api, QueueEntryId, SongId } from "@karaoke/api"
 import { Effect, Layer } from "effect"
 import { HttpServer } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
-import { Api } from "../src/api/Api.ts"
-import { QueueEntryId } from "../src/domain/Queue.ts"
-import { SongId } from "../src/domain/Song.ts"
-import { ApiHandlers } from "../src/server/http.ts"
+import { ApiHandlers } from "../src/http.ts"
 
 // A typed client wired straight to the handlers: same encoding, routing and
 // decoding as the real server, without opening a port.

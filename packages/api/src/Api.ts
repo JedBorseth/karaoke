@@ -3,8 +3,8 @@
 
 import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
-import { Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound } from "../domain/Queue.ts"
-import { CreateSong, Song, SongId, SongNotFound } from "../domain/Song.ts"
+import { Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound } from "./Queue.ts"
+import { CreateSong, Song, SongId, SongNotFound } from "./Song.ts"
 
 export class SystemApi extends HttpApiGroup.make("system", { topLevel: true }).add(
   HttpApiEndpoint.get("health", "/health", {
