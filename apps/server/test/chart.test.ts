@@ -175,11 +175,23 @@ describe("timing the words", () => {
     )
     assert.deepStrictEqual(
       words.map((word) => word.endSeconds),
-      [10.55, 11.3, 11.9]
+      [10.5, 11.2, 11.9]
     )
     // Two syllables take twice the singing.
     const longer = timeWords(["I", "never"], 10, 13, [note(10, 11.2, 60)])
     assert.closeTo(longer[1]?.startSeconds ?? 0, 10.4, 1e-9)
+  })
+
+  it("ends a word where its singing stops, not across the rest after it", () => {
+    // "Where it" sung, a rest of three seconds, then "began".
+    const notes = [note(15.6, 16.4, 54), note(18.9, 19.5, 51), note(19.6, 20.2, 52)]
+    const words = timeWords(["Where", "it", "began"], 15.6, 21, notes)
+    assert.deepStrictEqual(
+      words.map((word) => word.text),
+      ["Where", "it", "began"]
+    )
+    assert.isAtMost(words[1]?.endSeconds ?? 99, 16.5)
+    assert.isAtLeast(words[2]?.startSeconds ?? 0, 18.9)
   })
 
   it("spreads a line with no singing found over its time", () => {
@@ -212,6 +224,15 @@ describe("timing the words", () => {
       ["give", "you", "up"]
     )
     assert.strictEqual(lines[1]?.endSeconds, 6)
+  })
+
+  it("starts a line's words after the line before ends, not on its notes", () => {
+    // The second line's time comes a moment after the first one's last note starts.
+    const notes = [note(1, 1.5, 60), note(1.5, 2.3, 62), note(2.4, 3, 64)]
+    const lines = linesOf([lyric(1, "la la"), lyric(2.2, "da")], notes, 10)
+    const firstEnd = lines[0]?.endSeconds ?? 0
+    assert.isAtMost(firstEnd, 2.2)
+    assert.isAtLeast(lines[1]?.startSeconds ?? 0, firstEnd)
   })
 
   it("gives each line its notes, as the scorer counts them", () => {

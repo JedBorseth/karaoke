@@ -14,8 +14,9 @@ import type { PitchTrack } from "./track.ts"
  *   slides stay one note. Each note's pitch is the median of its frames.
  * - Words: LRCLIB times most songs line by line only, so each line's words
  *   are spread over the singing inside the line, each word given sung time
- *   by its syllables, and snapped onto a note's start when one is near. A
- *   line timed word by word keeps its times.
+ *   by its syllables, snapped onto a note's start when one is near, and
+ *   ended where its singing stops (not across a rest). A line timed word by
+ *   word keeps its times.
  *
  * The shapes are `@karaoke/api`'s `Chart`, which `@karaoke/dsp`'s stage and
  * scorer read as they are.
@@ -50,6 +51,8 @@ const STRAY_SECONDS = 0.3
 export const LINE_LEAD_SECONDS = 0.3
 /** A word snaps onto a note's start this near. */
 const SNAP_SECONDS = 0.15
+/** A word's singing stops at a rest this long. */
+const REST_SECONDS = 0.3
 /** The shortest a word may be. */
 const MIN_WORD_SECONDS = 0.08
 /** A line with no singing found gets this long a syllable. */
@@ -286,15 +289,30 @@ const timeInto = (spans: ReadonlyArray<Span>, into: number): number => {
   return spans.at(-1)?.end ?? 0
 }
 
-/** One line's words, timed over the notes sung between `start` and `end`. */
+/** Where the singing that goes on at `from` stops: at a rest, or at `until`. */
+const singingFrom = (spans: ReadonlyArray<Span>, from: number, until: number): number => {
+  let end = from
+  for (const span of spans) {
+    if (span.end <= from) continue
+    if (span.start >= until || span.start > end + REST_SECONDS) break
+    end = Math.max(end, span.end)
+  }
+  return Math.min(end, until)
+}
+
+/**
+ * One line's words, timed over the notes sung between `start` and `end`
+ * (and not before `notBefore`, where the line before it ends).
+ */
 export const timeWords = (
   texts: ReadonlyArray<string>,
   start: number,
   end: number,
-  notes: ReadonlyArray<ChartNote>
+  notes: ReadonlyArray<ChartNote>,
+  notBefore = Number.NEGATIVE_INFINITY
 ): Array<ChartWord> => {
   if (texts.length === 0) return []
-  const from = start - LINE_LEAD_SECONDS
+  const from = Math.max(start - LINE_LEAD_SECONDS, notBefore)
   const spans: Array<Span> = notes
     .filter((note) => note.endSeconds > from && note.startSeconds < end)
     .map((note) => ({ start: Math.max(from, note.startSeconds), end: Math.min(end, note.endSeconds) }))
@@ -331,11 +349,17 @@ export const timeWords = (
     starts[i] = Math.max(starts[i] ?? 0, (starts[i - 1] ?? 0) + MIN_WORD_SECONDS)
   }
   lineEnd = Math.max(lineEnd, (starts.at(-1) ?? start) + MIN_WORD_SECONDS)
-  return texts.map((text, i) => ({
-    startSeconds: starts[i] ?? start,
-    endSeconds: starts[i + 1] ?? lineEnd,
-    text
-  }))
+  return texts.map((text, i) => {
+    const wordStart = starts[i] ?? start
+    const next = starts[i + 1] ?? lineEnd
+    // A word ends with the singing it starts, not across a rest after it.
+    const sungTo = spans.length === 0 ? next : singingFrom(spans, wordStart, next)
+    return {
+      startSeconds: wordStart,
+      endSeconds: Math.min(next, Math.max(sungTo, wordStart + MIN_WORD_SECONDS)),
+      text
+    }
+  })
 }
 
 /**
@@ -384,7 +408,7 @@ export const linesOf = (
       }))
     } else {
       const texts = line.text.split(/\s+/u).filter((text) => text !== "")
-      words = timeWords(texts, line.startSeconds, end, notes)
+      words = timeWords(texts, line.startSeconds, end, notes, lines.at(-1)?.endSeconds)
     }
     const first = words[0]
     const last = words.at(-1)
