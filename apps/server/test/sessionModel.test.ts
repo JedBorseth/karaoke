@@ -184,7 +184,7 @@ describe("session model", () => {
     it("drops the finished entry and counts the next singer in at the deadline", () => {
       const now = 200_000 + RESULTS_MS
       const next = applied(update(results, { _tag: "Tick" }, context(now, [jed, josh])))
-      assert.deepStrictEqual(next.finished, Option.some(jed.id))
+      assert.deepStrictEqual(next.finished, Option.some({ id: jed.id, sung: true }))
       assert.deepStrictEqual(next.model.stage, { _tag: "CountIn", entry: josh, take: 2, startsAt: now + COUNT_IN_MS })
       assert.isTrue(next.broadcast)
     })
@@ -192,7 +192,7 @@ describe("session model", () => {
     it("goes idle after the last singer", () => {
       const now = 200_000 + RESULTS_MS
       const last = applied(update(results, { _tag: "Tick" }, context(now, [jed])))
-      assert.deepStrictEqual(last.finished, Option.some(jed.id))
+      assert.deepStrictEqual(last.finished, Option.some({ id: jed.id, sung: true }))
       assert.deepStrictEqual(last.model.stage, { _tag: "Idle" })
       // A later queue change calls the next singer.
       const later = applied(update(last.model, { _tag: "QueueChanged" }, context(now + 60_000, [ana])))
@@ -209,7 +209,8 @@ describe("session model", () => {
     it("skips the singer on stage in any phase", () => {
       for (const model of [countedIn, singing, run(singing, [[ended(singing.stage), context(9_000, [jed, josh])]])]) {
         const skipped = applied(update(model, { _tag: "Skip" }, context(50_000, [jed, josh])))
-        assert.deepStrictEqual(skipped.finished, Option.some(jed.id))
+        // Skipping the results still counts the song as sung.
+        assert.deepStrictEqual(skipped.finished, Option.some({ id: jed.id, sung: model.stage._tag === "Results" }))
         assert.strictEqual(skipped.model.stage._tag, "CountIn")
         assert.strictEqual(skipped.model.stage._tag === "CountIn" && skipped.model.stage.entry.id, josh.id)
       }
@@ -268,7 +269,7 @@ describe("session model", () => {
           context(9_000, [jed, josh])
         )
       )
-      assert.deepStrictEqual(failed.finished, Option.some(jed.id))
+      assert.deepStrictEqual(failed.finished, Option.some({ id: jed.id, sung: false }))
       assert.strictEqual(failed.model.stage._tag === "CountIn" && failed.model.stage.entry.id, josh.id)
     })
 

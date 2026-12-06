@@ -10,7 +10,7 @@ import { Match, Option } from "effect"
  *
  * The entry on stage stays in the queue until its turn is over; the queue's
  * other entries are who's up next, in order. Ending a turn asks the queue to
- * drop the entry (`Outcome.finished`).
+ * drop the entry (`Outcome.finished`), as sung when the song was sung through.
  */
 
 /** How long a singer gets to reach the mic before their song starts. */
@@ -64,13 +64,19 @@ export type Outcome =
       /** Clients need the new state. False for a quiet re-anchor or nothing at all. */
       readonly broadcast: boolean
       /** An entry whose turn is over, for the queue to drop. */
-      readonly finished: Option.Option<QueueEntryId>
+      readonly finished: Option.Option<Finished>
     }
   | { readonly _tag: "Rejected"; readonly reason: Rejection }
 
+/** An entry whose turn is over. `sung`: its song played to the end (not skipped or failed). */
+export interface Finished {
+  readonly id: QueueEntryId
+  readonly sung: boolean
+}
+
 const quiet = (model: Model): Outcome => ({ _tag: "Applied", model, broadcast: false, finished: Option.none() })
 
-const changed = (model: Model, finished: Option.Option<QueueEntryId> = Option.none()): Outcome => ({
+const changed = (model: Model, finished: Option.Option<Finished> = Option.none()): Outcome => ({
   _tag: "Applied",
   model: { ...model, revision: model.revision + 1 },
   broadcast: true,
@@ -102,9 +108,12 @@ const callNext = (model: Model, queue: ReadonlyArray<QueueEntry>, context: Conte
 }
 
 /** End the current turn: the entry leaves the queue and the next singer is called. */
-const finish = (model: Model, entry: QueueEntry, context: Context): Outcome => {
+const finish = (model: Model, entry: QueueEntry, context: Context, sung: boolean): Outcome => {
   const remaining = context.queue.filter((queued) => queued.id !== entry.id)
-  return changed(callNext({ ...model, stage: { _tag: "Idle" } }, remaining, context), Option.some(entry.id))
+  return changed(
+    callNext({ ...model, stage: { _tag: "Idle" } }, remaining, context),
+    Option.some({ id: entry.id, sung })
+  )
 }
 
 /** Whether a report is about the song and take on stage now. */
@@ -144,7 +153,8 @@ const transition = (model: Model, event: Event, context: Context): Outcome => {
         return next === model ? quiet(model) : changed(next)
       },
 
-      Tick: () => (stage._tag === "Results" && now >= stage.until ? finish(model, stage.entry, context) : quiet(model)),
+      Tick: () =>
+        stage._tag === "Results" && now >= stage.until ? finish(model, stage.entry, context, true) : quiet(model),
 
       Pause: () => {
         if (stage._tag !== "Singing") return rejected("NotSinging")
@@ -164,7 +174,11 @@ const transition = (model: Model, event: Event, context: Context): Outcome => {
         })
       },
 
-      Skip: () => (stage._tag === "Idle" ? rejected("NothingOnStage") : finish(model, stage.entry, context)),
+      // Skipping the results still counts the song as sung.
+      Skip: () =>
+        stage._tag === "Idle"
+          ? rejected("NothingOnStage")
+          : finish(model, stage.entry, context, stage._tag === "Results"),
 
       Restart: () => (stage._tag === "Idle" ? rejected("NothingOnStage") : changed(countIn(model, stage.entry, now))),
 
@@ -208,7 +222,9 @@ const transition = (model: Model, event: Event, context: Context): Outcome => {
 
             // A song that can't play is skipped, so the night goes on.
             Failed: () =>
-              stage._tag === "Singing" || stage._tag === "CountIn" ? finish(model, stage.entry, context) : quiet(model)
+              stage._tag === "Singing" || stage._tag === "CountIn"
+                ? finish(model, stage.entry, context, false)
+                : quiet(model)
           })
         )
       }

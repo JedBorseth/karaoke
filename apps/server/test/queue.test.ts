@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
-import { type QueueEntry, Song, SongId } from "@karaoke/api"
+import { type QueueEntry, QueueEntryId, Song, SongId } from "@karaoke/api"
 import { ConfigProvider, DateTime, Effect, Exit, Layer, Schema } from "effect"
 import { TestClock } from "effect/testing"
 import { Catalog } from "../src/catalog/index.ts"
@@ -168,10 +168,60 @@ for (const [name, layer] of Object.entries(queueLayers)) {
         )
       }).pipe(Effect.provide(layer))
     )
+
+    it.effect("reorders entries and sings one from anywhere in the queue", () =>
+      Effect.gen(function* () {
+        const queue = yield* Queue
+        const a = yield* queue.enqueue({ singer: "Ana", songId: bohemian })
+        const b = yield* queue.enqueue({ singer: "Ben", songId: africa })
+        const c = yield* queue.enqueue({ singer: "Cy", songId: hello })
+        const ids = Effect.map(queue.list, (entries) => entries.map((entry) => entry.id))
+
+        yield* queue.move(c.id, a.id)
+        assert.deepStrictEqual(yield* ids, [c.id, a.id, b.id])
+        yield* queue.move(c.id, null)
+        assert.deepStrictEqual(yield* ids, [a.id, b.id, c.id])
+        const missing = yield* queue.move(c.id, QueueEntryId.make("nope")).pipe(Effect.flip)
+        assert.strictEqual(missing._tag, "QueueEntryNotFound")
+
+        yield* TestClock.adjust("1 second")
+        yield* queue.sing(b.id)
+        assert.deepStrictEqual(yield* ids, [a.id, c.id])
+        assert.deepStrictEqual((yield* queue.recentlySung).map(plainSung), [{ ...plain(b), sungAt: 1000 }])
+        assert.strictEqual((yield* queue.sing(b.id).pipe(Effect.flip))._tag, "QueueEntryNotFound")
+      }).pipe(Effect.provide(layer))
+    )
   })
 }
 
 describe("Queue (sqlite file)", () => {
+  it.effect("keeps a new order across a restart", () =>
+    Effect.gen(function* () {
+      const file = join(yield* tempDir, DATABASE_FILE)
+      const open = () => Queue.layerSqlite.pipe(Layer.provide(TestCatalog), Layer.provide(Database.layerFile(file)))
+      const order = yield* Effect.gen(function* () {
+        const queue = yield* Queue
+        const a = yield* queue.enqueue({ singer: "Ana", songId: bohemian })
+        const b = yield* queue.enqueue({ singer: "Ben", songId: africa })
+        const c = yield* queue.enqueue({ singer: "Cy", songId: hello })
+        yield* queue.move(c.id, a.id)
+        yield* queue.move(a.id, null)
+        return [c.id, b.id, a.id]
+      }).pipe(Effect.provide(open()))
+
+      yield* Effect.gen(function* () {
+        const queue = yield* Queue
+        assert.deepStrictEqual(
+          (yield* queue.list).map((entry) => entry.id),
+          order
+        )
+        // New entries still go last.
+        const added = yield* queue.enqueue({ singer: "Di", songId: bohemian })
+        assert.deepStrictEqual((yield* queue.list).at(-1)?.id, added.id)
+      }).pipe(Effect.provide(open()))
+    })
+  )
+
   it.effect("survives a restart: the queue, singers and sung songs come back", () =>
     Effect.gen(function* () {
       const file = join(yield* tempDir, DATABASE_FILE)

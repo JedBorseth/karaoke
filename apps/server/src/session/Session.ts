@@ -67,8 +67,9 @@ export class Session extends Context.Service<
               const before = model
               model = outcome.model
               if (Option.isSome(outcome.finished)) {
+                const { id, sung } = outcome.finished.value
                 // Already gone (a host removed it meanwhile) is as good as removed.
-                yield* queue.remove(outcome.finished.value).pipe(Effect.ignore)
+                yield* (sung ? queue.sing(id) : queue.remove(id)).pipe(Effect.ignore)
               }
               const latest = Option.isSome(outcome.finished) ? yield* queue.list : entries
               const published = yield* SubscriptionRef.get(live)

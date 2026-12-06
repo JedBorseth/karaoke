@@ -24,6 +24,8 @@ export class Queue extends Context.Service<
     enqueue(input: Enqueue): Effect.Effect<QueueEntry, SongNotFound | CatalogUnavailable>
     /** Pop the next singer off the front of the queue. It is then sung. */
     next: Effect.Effect<QueueEntry, QueueEmpty>
+    /** Take an entry off the queue, wherever it is, as sung. */
+    sing(id: QueueEntryId): Effect.Effect<void, QueueEntryNotFound>
     remove(id: QueueEntryId): Effect.Effect<void, QueueEntryNotFound>
     /**
      * Move an entry to just before `before`, or to the end when `before` is
@@ -99,6 +101,16 @@ export const makeQueue = Effect.fnUntraced(function* (store: QueueStore) {
             Effect.as([head, rest] as const)
           )
     ),
+    sing: (id) =>
+      SubscriptionRef.modifyEffect(entries, (current) => {
+        const entry = current.find((e) => e.id === id)
+        return entry === undefined
+          ? Effect.fail(new QueueEntryNotFound({ id }))
+          : DateTime.now.pipe(
+              Effect.flatMap((sungAt) => store.sing(entry, sungAt)),
+              Effect.as([undefined, current.filter((e) => e.id !== id)] as const)
+            )
+      }),
     remove: (id) =>
       SubscriptionRef.modifyEffect(entries, (current) =>
         current.some((e) => e.id === id)
@@ -237,7 +249,7 @@ export const sqliteStore = ({ connection: db, transaction }: Database["Service"]
     reorder: (entries) =>
       Effect.sync(() => {
         transaction(() => {
-          entries.forEach((entry, index) => parkEntry.run(-(index + 1), entry.id))
+          for (const [index, entry] of entries.entries()) parkEntry.run(-(index + 1), entry.id)
           unparkEntries.run()
         })
       }),
