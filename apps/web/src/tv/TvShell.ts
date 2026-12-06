@@ -1,15 +1,24 @@
 import { Command, Component, Head, Subscription, UiSchema } from "@effect/ui"
 import { Html, HtmlSubscription } from "@effect/ui/html"
-import { type Lyrics, onStage, PlayerReport, type QueueEntry, type QueueState, type Stage } from "@karaoke/api"
+import {
+  type Chart,
+  type Lyrics,
+  onStage,
+  PlayerReport,
+  type QueueEntry,
+  type QueueState,
+  type Stage
+} from "@karaoke/api"
 import { Clock, Effect, Layer, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
 import { isLoopback } from "../domain/JoinUrl.ts"
-import { type TimedLine, timedLines } from "../domain/LyricTiming.ts"
+import { chartLines, type TimedLine, timedLines } from "../domain/LyricTiming.ts"
 import type { EngineStatus } from "../domain/Playback.ts"
 import { type PrepLabel, prepLabel } from "../domain/Prep.ts"
 import { upNext } from "../domain/Session.ts"
 import { songByline } from "../domain/Song.ts"
 import { LiveQueue } from "../queries/LiveQueue.ts"
+import { SongChart, type SongChartError } from "../queries/SongChart.ts"
 import { SongLyrics, type SongLyricsError } from "../queries/SongLyrics.ts"
 import { AppRoute } from "../routes.ts"
 import { KaraokeApi } from "../services/KaraokeApi.ts"
@@ -205,19 +214,31 @@ const playbackNote = (status: EngineStatus | undefined): string | undefined => {
   }
 }
 
+/**
+ * The song's lines to wipe: timed word by word from its chart when it has
+ * one with lyrics, else LRCLIB's lines with their words spread out.
+ */
+const lyricLinesOf = (
+  entry: QueueEntry,
+  lyrics: AsyncResult.AsyncResult<Lyrics, SongLyricsError>,
+  chart: AsyncResult.AsyncResult<Chart, SongChartError>
+): ReadonlyArray<TimedLine> => {
+  const charted = AsyncResult.isSuccess(chart) ? chartLines(chart.value) : []
+  if (charted.length > 0) return charted
+  return AsyncResult.isSuccess(lyrics) ? timedLines(lyrics.value.lines, entry.song.durationSeconds) : []
+}
+
 const LyricsPanel = (
   h: H,
   options: {
     readonly entry: QueueEntry | undefined
     readonly lyrics: AsyncResult.AsyncResult<Lyrics, SongLyricsError>
+    readonly chart: AsyncResult.AsyncResult<Chart, SongChartError>
     readonly status: EngineStatus | undefined
   }
 ) => {
-  const { entry, lyrics, status } = options
-  const lines =
-    entry !== undefined && AsyncResult.isSuccess(lyrics)
-      ? timedLines(lyrics.value.lines, entry.song.durationSeconds)
-      : []
+  const { entry, lyrics, chart, status } = options
+  const lines = entry === undefined ? [] : lyricLinesOf(entry, lyrics, chart)
   const note = entry === undefined ? undefined : playbackNote(status)
   return h.section
     .attr("aria-label", "Lyrics")
@@ -307,6 +328,14 @@ export const TvShellNoDeps = Html.component({
         const current = onStageOf(queries.queue)
         return current === undefined ? undefined : { videoId: current.song.videoId }
       }
+    },
+    // The word timing, made with the song's backing track.
+    chart: {
+      query: SongChart,
+      args: ({ queries }) => {
+        const current = onStageOf(queries.queue)
+        return current === undefined ? undefined : { videoId: current.song.videoId }
+      }
     }
   },
   // Kiosk state is all live data: nothing worth restoring from history.
@@ -371,7 +400,9 @@ export const TvShellNoDeps = Html.component({
           onSuccess: ({ value: state }) =>
             h.div.class("flex flex-col gap-10").children(NowSinging(h, state, model.now), UpNext(h, upNext(state)))
         }),
-        h.div.class("mt-auto").children(LyricsPanel(h, { entry: current, lyrics: h.queries.lyrics, status }))
+        h.div
+          .class("mt-auto")
+          .children(LyricsPanel(h, { entry: current, lyrics: h.queries.lyrics, chart: h.queries.chart, status }))
       ),
       Join(h, h.props.joinUrl),
       model.showingOffset &&
@@ -386,7 +417,7 @@ export const TvShellNoDeps = Html.component({
 
 export const TvShell = TvShellNoDeps.pipe(
   Component.provide(
-    Layer.mergeAll(LiveQueue.layer, SongLyrics.layer, SendPlayerReport.layer).pipe(
+    Layer.mergeAll(LiveQueue.layer, SongLyrics.layer, SongChart.layer, SendPlayerReport.layer).pipe(
       Layer.provide(KaraokeApi.layerHttp),
       // One AudioEngine for the playback status and the stage's director.
       Layer.merge(StageDirector.layerAudioEngine.pipe(Layer.provideMerge(PlaybackLive)))

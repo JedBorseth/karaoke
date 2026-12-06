@@ -1,6 +1,8 @@
 import {
   Api,
+  type Chart,
   type Enqueue,
+  type KaraokeTrackNotReady,
   type Lyrics,
   type LyricsNotFound,
   type NothingOnStage,
@@ -55,6 +57,8 @@ export class KaraokeApi extends Context.Service<
     readonly reportPlayback: (report: PlayerReport) => Effect.Effect<void, ApiUnavailable>
     /** A catalog song's timed lyrics. */
     readonly lyrics: (videoId: SongId) => Effect.Effect<Lyrics, LyricsNotFound | SongNotFound | ApiUnavailable>
+    /** A song's melody and word timing, once its karaoke track is ready. */
+    readonly chart: (videoId: SongId) => Effect.Effect<Chart, KaraokeTrackNotReady | ApiUnavailable>
   }
 >()("karaoke/KaraokeApi") {
   /**
@@ -115,7 +119,8 @@ export class KaraokeApi extends Context.Service<
               CatalogUnavailable: (error) => Effect.fail(unavailable(error)),
               ...transport
             })
-          )
+          ),
+        chart: (videoId) => client.karaoke.chart({ params: { videoId }, query: {} }).pipe(Effect.catchTags(transport))
       })
     })
   )

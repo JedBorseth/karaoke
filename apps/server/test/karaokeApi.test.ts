@@ -5,12 +5,15 @@ import { NodeHttpServer, NodeServices } from "@effect/platform-node"
 import { assert, describe, it, layer } from "@effect/vitest"
 import { Api, type PrepStatus, SongId } from "@karaoke/api"
 import { ConfigProvider, Context, Duration, Effect, Layer, Option, Stream, SubscriptionRef } from "effect"
+import { HttpRouter } from "effect/http"
 import { HttpApiTest } from "effect/http-api"
 import { afterAll } from "vitest"
 import { AudioUnavailableError } from "../src/audio/audio.ts"
 import { AudioStore } from "../src/audio/audioStore.ts"
 import { Catalog, SEED_SONGS } from "../src/catalog/index.ts"
-import { QueueHandlers } from "../src/http.ts"
+import { ApiRoutes, QueueHandlers } from "../src/http.ts"
+import type { SongChart } from "../src/karaoke/chart.ts"
+import { ChartLyrics } from "../src/karaoke/charts.ts"
 import { KaraokeHandlers } from "../src/karaoke/routes.ts"
 import { KaraokePrep, KaraokePrepLive } from "../src/karaoke/service.ts"
 import { withPrep } from "../src/karaoke/status.ts"
@@ -27,6 +30,29 @@ const instrumental = Uint8Array.from({ length: 100 }, (_, index) => index)
 const vocals = Uint8Array.from({ length: 40 }, (_, index) => 200 - index)
 writeFileSync(join(directory, "instrumental.m4a"), instrumental)
 writeFileSync(join(directory, "vocals.m4a"), vocals)
+
+/** The ready song's chart: two notes under one line. */
+const readyChart: SongChart = {
+  tuning: 0.1,
+  low: 57.1,
+  high: 60.1,
+  notes: [
+    { startSeconds: 1, endSeconds: 1.5, midi: 57.1 },
+    { startSeconds: 1.5, endSeconds: 2.4, midi: 60.1 }
+  ],
+  lines: [
+    {
+      startSeconds: 1,
+      endSeconds: 2.4,
+      words: [
+        { startSeconds: 1, endSeconds: 1.5, text: "Hello" },
+        { startSeconds: 1.5, endSeconds: 2.4, text: "world" }
+      ],
+      firstNote: 0,
+      noteCount: 2
+    }
+  ]
+}
 
 /** The prep statuses a test sets. */
 class FakeStatuses extends Context.Service<
@@ -60,7 +86,8 @@ const FakePrepLayer = Layer.effect(KaraokePrep)(
                 size: (part === "instrumental" ? instrumental : vocals).length
               })
             : Option.none()
-        )
+        ),
+      chart: (videoId) => Effect.succeed(videoId === READY ? Option.some(readyChart) : Option.none())
     })
   })
 )
@@ -139,6 +166,72 @@ layer(TestLayer)("GET /karaoke/:videoId/{instrumental,vocals}.m4a", (it) => {
         responseMode: "response-only"
       })
       assert.strictEqual(response.status, 404)
+    })
+  )
+})
+
+layer(TestLayer)("GET /karaoke/:videoId/chart", (it) => {
+  it.effect("answers a ready song's chart in its own key", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const chart = yield* client.karaoke.chart({ params: { videoId: READY }, query: {} })
+      assert.deepStrictEqual(chart, { videoId: READY, keyShift: 0, ...readyChart })
+    })
+  )
+
+  it.effect("moves the notes and the range by keyShift, and nothing else", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const down = yield* client.karaoke.chart({ params: { videoId: READY }, query: { keyShift: -3 } })
+      assert.strictEqual(down.keyShift, -3)
+      assert.deepStrictEqual(
+        down.notes.map((note) => note.midi),
+        [54.1, 57.1]
+      )
+      assert.closeTo(down.low, 54.1, 1e-9)
+      assert.closeTo(down.high, 57.1, 1e-9)
+      assert.strictEqual(down.tuning, readyChart.tuning)
+      assert.deepStrictEqual(down.lines, readyChart.lines)
+      assert.deepStrictEqual(
+        down.notes.map((note) => [note.startSeconds, note.endSeconds]),
+        readyChart.notes.map((note) => [note.startSeconds, note.endSeconds])
+      )
+      const up = yield* client.karaoke.chart({ params: { videoId: READY }, query: { keyShift: 6 } })
+      assert.closeTo(up.notes[0]?.midi ?? 0, 63.1, 1e-9)
+    })
+  )
+
+  it.effect("answers KaraokeTrackNotReady (404) until the song is ready", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const error = yield* Effect.flip(client.karaoke.chart({ params: { videoId: SEPARATING }, query: {} }))
+      assert.strictEqual(error._tag, "KaraokeTrackNotReady")
+    })
+  )
+})
+
+describe("GET /karaoke/:videoId/chart?keyShift", () => {
+  // The in-process API routes (no separation: every chart is 404), as a URL is typed.
+  const app = HttpRouter.toWebHandler(ApiRoutes.pipe(Layer.provide(NodeHttpServer.layerHttpServices)))
+  afterAll(() => app.dispose())
+  const status = (query: string) =>
+    Effect.promise(() => app.handler(new Request(`http://localhost/karaoke/${READY}/chart${query}`))).pipe(
+      Effect.map((response) => response.status)
+    )
+
+  it.effect("takes whole semitones up to half an octave either way", () =>
+    Effect.gen(function* () {
+      for (const query of ["", "?keyShift=0", "?keyShift=-6", "?keyShift=6", "?keyShift=2"]) {
+        assert.strictEqual(yield* status(query), 404, query)
+      }
+    })
+  )
+
+  it.effect("turns away a shift past half an octave, or not whole", () =>
+    Effect.gen(function* () {
+      for (const query of ["?keyShift=7", "?keyShift=-7", "?keyShift=1.5", "?keyShift=up"]) {
+        assert.strictEqual(yield* status(query), 400, query)
+      }
     })
   )
 })
@@ -232,6 +325,7 @@ describe("KaraokePrepLive", () => {
         Layer.provideMerge(Queue.layerMemory),
         Layer.provide(Catalog.makeMemoryLayer(SEED_SONGS)),
         Layer.provide(NoAudio),
+        Layer.provide(ChartLyrics.layerNone),
         Layer.provide(
           ConfigProvider.layer(ConfigProvider.fromEnv({ env: { KARAOKE_DATA_DIR: dataDir, KARAOKE_DEVICE: "cpu" } }))
         ),
@@ -252,6 +346,7 @@ describe("KaraokePrepLive", () => {
           assert.include(status.value.message, "export-karaoke-model.sh")
         }
         assert.isTrue(Option.isNone(yield* prep.file(READY, "instrumental")))
+        assert.isTrue(Option.isNone(yield* prep.chart(READY)))
       }).pipe(Effect.provide(PrepLayer))
     })
   )

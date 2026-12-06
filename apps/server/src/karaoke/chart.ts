@@ -1,0 +1,448 @@
+// Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
+
+import type { Chart, ChartLine, ChartNote, ChartWord, KeyShift, LyricLine, SongId } from "@karaoke/api"
+import { transposeSemitones } from "@karaoke/dsp"
+import type { PitchTrack } from "./track.ts"
+
+/*
+ * A song's karaoke chart, from its vocals' pitch track (`track.ts`) and its
+ * timed lyrics:
+ *
+ * - Notes: the voiced frames (pitched, and loud enough to be the singer
+ *   rather than what the separation left behind), smoothed, and cut where
+ *   the voice stops or holds a new pitch for a few frames, so vibrato and
+ *   slides stay one note. Each note's pitch is the median of its frames.
+ * - Words: LRCLIB times most songs line by line only, so each line's words
+ *   are spread over the singing inside the line, each word given sung time
+ *   by its syllables, snapped onto a note's start when one is near, and
+ *   ended where its singing stops (not across a rest). A line timed word by
+ *   word keeps its times.
+ *
+ * The shapes are `@karaoke/api`'s `Chart`, which `@karaoke/dsp`'s stage and
+ * scorer read as they are.
+ */
+
+/** Frames quieter than this share of the vocals' loud frames are silence. */
+const GATE_SHARE = 0.08
+/** A voice silent this long ends its note. */
+const GAP_SECONDS = 0.06
+/** A new pitch held this long starts a new note. */
+const CHANGE_SECONDS = 0.04
+/** Semitones from a note's pitch that count as a new one. */
+const CHANGE_SEMITONES = 0.8
+/** Notes shorter than this are dropped: a breath, a consonant. */
+const MIN_NOTE_SECONDS = 0.08
+/** Two notes this close in pitch and time are one. */
+const MERGE_SEMITONES = 0.5
+const MERGE_GAP_SECONDS = 0.07
+/** A note this short, an octave off both its neighbors, is the tracker's slip. */
+const OCTAVE_SLIP_SECONDS = 0.25
+/** The melody around a note: the notes this many seconds either side of it. */
+const AROUND_SECONDS = 4
+/** Fewer notes around than this, and a note has no melody to be judged by. */
+const AROUND_NOTES = 3
+/** Semitones from the melody around it past which a note is stray. */
+const STRAY_SEMITONES = 9
+/** A stray this near a whole number of octaves off is the tracker's octave error. */
+const OCTAVE_ERROR_SEMITONES = 4
+/** A stray this short that isn't an octave error is the tracker hearing something else: dropped. */
+const STRAY_SECONDS = 0.3
+/** Singing may start this much before its line's time in LRCLIB. */
+export const LINE_LEAD_SECONDS = 0.3
+/** A word snaps onto a note's start this near. */
+const SNAP_SECONDS = 0.15
+/** A word's singing stops at a rest this long. */
+const REST_SECONDS = 0.3
+/** The shortest a word may be. */
+const MIN_WORD_SECONDS = 0.08
+/** A line with no singing found gets this long a syllable. */
+const UNSUNG_SYLLABLE_SECONDS = 0.3
+/** The last line runs at most this long. */
+const LAST_LINE_SECONDS = 12
+/** The range of a song with no notes found: an octave either side of middle C. */
+const DEFAULT_LOW = 48
+const DEFAULT_HIGH = 72
+
+const median = (values: ReadonlyArray<number>): number => {
+  const sorted = [...values].sort((a, b) => a - b)
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 1 ? (sorted[middle] ?? 0) : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2
+}
+
+/** The value `share` of the way up `values`, each counted `weights` times. */
+const weightedQuantile = (values: ReadonlyArray<number>, weights: ReadonlyArray<number>, share: number): number => {
+  const order = values.map((_, i) => i).sort((a, b) => (values[a] ?? 0) - (values[b] ?? 0))
+  const total = weights.reduce((sum, weight) => sum + weight, 0)
+  let seen = 0
+  for (const i of order) {
+    seen += weights[i] ?? 0
+    if (seen >= share * total) return values[i] ?? 0
+  }
+  return values[order.at(-1) ?? 0] ?? 0
+}
+
+const middleOf = (note: ChartNote): number => (note.startSeconds + note.endSeconds) / 2
+
+/** Which frames the singer is singing in. */
+export const voicedFrames = (track: PitchTrack): Uint8Array => {
+  const loud = Array.from(track.rms).sort((a, b) => a - b)
+  const reference = loud[Math.floor(loud.length * 0.95)] ?? 0
+  const gate = Math.max(GATE_SHARE * reference, 1e-4)
+  return Uint8Array.from(track.midi, (midi, t) => (!Number.isNaN(midi) && (track.rms[t] ?? 0) >= gate ? 1 : 0))
+}
+
+interface RawNote {
+  readonly start: number
+  end: number
+  readonly values: Array<number>
+}
+
+/** The song's notes, from its pitch track. */
+export const notesOf = (track: PitchTrack): Array<ChartNote> => {
+  const rate = track.frameRate
+  const voiced = voicedFrames(track)
+  const frames = track.midi.length
+  // Each voiced frame's pitch, the median of the voiced frames around it.
+  const smooth = new Float32Array(frames).fill(Number.NaN)
+  for (let t = 0; t < frames; t++) {
+    if (voiced[t] !== 1) continue
+    const around: Array<number> = []
+    for (let k = Math.max(0, t - 2); k <= Math.min(frames - 1, t + 2); k++) {
+      if (voiced[k] === 1) around.push(track.midi[k] ?? 0)
+    }
+    smooth[t] = median(around)
+  }
+
+  const gapFrames = Math.round(GAP_SECONDS * rate)
+  const changeFrames = Math.max(1, Math.round(CHANGE_SECONDS * rate))
+  const raw: Array<RawNote> = []
+  let current: RawNote | null = null
+  let pending: Array<{ readonly t: number; readonly midi: number }> = []
+  let silent = 0
+  for (let t = 0; t < frames; t++) {
+    const midi = smooth[t] ?? Number.NaN
+    if (Number.isNaN(midi)) {
+      silent++
+      if (silent > gapFrames) {
+        if (current !== null) raw.push(current)
+        current = null
+        pending = []
+      }
+      continue
+    }
+    silent = 0
+    if (current === null) {
+      current = { start: t, end: t + 1, values: [midi] }
+      continue
+    }
+    const held = median(current.values.slice(-15))
+    if (Math.abs(midi - held) > CHANGE_SEMITONES) {
+      // A new pitch: a new note once it holds, else a wobble of this one.
+      pending.push({ t, midi })
+      if (pending.length >= changeFrames) {
+        raw.push(current)
+        current = { start: pending[0]?.t ?? t, end: t + 1, values: pending.map((frame) => frame.midi) }
+        pending = []
+      }
+      continue
+    }
+    for (const frame of pending) current.values.push(frame.midi)
+    pending = []
+    current.values.push(midi)
+    current.end = t + 1
+  }
+  if (current !== null) raw.push(current)
+
+  const kept: Array<ChartNote> = []
+  for (const note of raw) {
+    const startSeconds = note.start / rate
+    const endSeconds = note.end / rate
+    if (endSeconds - startSeconds < MIN_NOTE_SECONDS) continue
+    kept.push({ startSeconds, endSeconds, midi: median(note.values) })
+  }
+  return mergeNotes(fixStrays(fixOctaveSlips(kept)))
+}
+
+/** Joins notes that follow each other closely at about the same pitch. */
+export const mergeNotes = (notes: ReadonlyArray<ChartNote>): Array<ChartNote> => {
+  const merged: Array<ChartNote> = []
+  for (const note of notes) {
+    const last = merged.at(-1)
+    if (
+      last !== undefined &&
+      Math.abs(last.midi - note.midi) < MERGE_SEMITONES &&
+      note.startSeconds - last.endSeconds < MERGE_GAP_SECONDS
+    ) {
+      const lastLength = last.endSeconds - last.startSeconds
+      const length = note.endSeconds - note.startSeconds
+      merged[merged.length - 1] = {
+        startSeconds: last.startSeconds,
+        endSeconds: note.endSeconds,
+        midi: (last.midi * lastLength + note.midi * length) / (lastLength + length)
+      }
+      continue
+    }
+    merged.push(note)
+  }
+  return merged
+}
+
+/**
+ * Moves a short note that leaps about an octave from both its neighbors
+ * back by that octave: YIN now and then locks onto twice or half the period
+ * for a moment, and nobody sings an octave up for a tenth of a second.
+ */
+export const fixOctaveSlips = (notes: ReadonlyArray<ChartNote>): Array<ChartNote> =>
+  notes.map((note, i) => {
+    const before = notes[i - 1]
+    const after = notes[i + 1]
+    if (before === undefined || after === undefined || note.endSeconds - note.startSeconds > OCTAVE_SLIP_SECONDS) {
+      return note
+    }
+    for (const octave of [12, -12]) {
+      const moved = note.midi - octave
+      if (
+        Math.abs(note.midi - before.midi) > 9 &&
+        Math.abs(note.midi - after.midi) > 9 &&
+        Math.min(Math.abs(moved - before.midi), Math.abs(moved - after.midi)) <= 4
+      ) {
+        return { ...note, midi: moved }
+      }
+    }
+    return note
+  })
+
+/**
+ * Judges each note against the melody around it: the length-weighted median
+ * of the notes within `AROUND_SECONDS`. A note more than `STRAY_SEMITONES`
+ * off it is moved by the whole octaves that bring it nearest, when that
+ * lands within `OCTAVE_ERROR_SEMITONES` of it, whatever the note's length:
+ * YIN can hold twice or half a held note's period for its whole length, and
+ * a singer an octave away from their own line for long is rarer still.
+ * Otherwise a short one is a harmonic or the backing bleeding through, and
+ * is dropped; a long one is kept, as a leap.
+ */
+export const fixStrays = (notes: ReadonlyArray<ChartNote>): Array<ChartNote> => {
+  const fixed: Array<ChartNote> = []
+  notes.forEach((note, i) => {
+    const middle = middleOf(note)
+    const pitches: Array<number> = []
+    const lengths: Array<number> = []
+    notes.forEach((other, j) => {
+      if (j !== i && Math.abs(middleOf(other) - middle) <= AROUND_SECONDS) {
+        pitches.push(other.midi)
+        lengths.push(other.endSeconds - other.startSeconds)
+      }
+    })
+    if (pitches.length < AROUND_NOTES) {
+      fixed.push(note)
+      return
+    }
+    const off = note.midi - weightedQuantile(pitches, lengths, 0.5)
+    if (Math.abs(off) <= STRAY_SEMITONES) {
+      fixed.push(note)
+      return
+    }
+    const octaves = Math.round(off / 12)
+    if (Math.abs(off - 12 * octaves) <= OCTAVE_ERROR_SEMITONES) {
+      fixed.push({ ...note, midi: note.midi - 12 * octaves })
+    } else if (note.endSeconds - note.startSeconds >= STRAY_SECONDS) {
+      fixed.push(note)
+    }
+  })
+  return fixed
+}
+
+/**
+ * How far the notes sit from concert pitch, in semitones, -0.5 to 0.5: the
+ * mean of their pitches' fractions, around the circle, weighted by length.
+ */
+export const tuningOf = (notes: ReadonlyArray<ChartNote>): number => {
+  let sine = 0
+  let cosine = 0
+  for (const note of notes) {
+    const weight = note.endSeconds - note.startSeconds
+    const angle = 2 * Math.PI * (note.midi - Math.round(note.midi))
+    sine += weight * Math.sin(angle)
+    cosine += weight * Math.cos(angle)
+  }
+  return sine === 0 && cosine === 0 ? 0 : Math.atan2(sine, cosine) / (2 * Math.PI)
+}
+
+/** Syllables in a word, roughly: its groups of vowels, at least one. */
+export const syllablesOf = (word: string): number =>
+  Math.max(1, word.match(/[aeiouyàáâãäåæèéêëìíîïòóôõöøùúûüýÿ]+/giu)?.length ?? 0)
+
+interface Span {
+  readonly start: number
+  readonly end: number
+}
+
+/** The time `into` seconds into the singing `spans` hold. */
+const timeInto = (spans: ReadonlyArray<Span>, into: number): number => {
+  let left = into
+  for (const span of spans) {
+    const length = span.end - span.start
+    if (left <= length) return span.start + left
+    left -= length
+  }
+  return spans.at(-1)?.end ?? 0
+}
+
+/** Where the singing that goes on at `from` stops: at a rest, or at `until`. */
+const singingFrom = (spans: ReadonlyArray<Span>, from: number, until: number): number => {
+  let end = from
+  for (const span of spans) {
+    if (span.end <= from) continue
+    if (span.start >= until || span.start > end + REST_SECONDS) break
+    end = Math.max(end, span.end)
+  }
+  return Math.min(end, until)
+}
+
+/**
+ * One line's words, timed over the notes sung between `start` and `end`
+ * (and not before `notBefore`, where the line before it ends).
+ */
+export const timeWords = (
+  texts: ReadonlyArray<string>,
+  start: number,
+  end: number,
+  notes: ReadonlyArray<ChartNote>,
+  notBefore = Number.NEGATIVE_INFINITY
+): Array<ChartWord> => {
+  if (texts.length === 0) return []
+  const from = Math.max(start - LINE_LEAD_SECONDS, notBefore)
+  const spans: Array<Span> = notes
+    .filter((note) => note.endSeconds > from && note.startSeconds < end)
+    .map((note) => ({ start: Math.max(from, note.startSeconds), end: Math.min(end, note.endSeconds) }))
+  const syllables = texts.map(syllablesOf)
+  const total = syllables.reduce((sum, count) => sum + count, 0)
+  let starts: Array<number>
+  let lineEnd: number
+  if (spans.length === 0) {
+    const each = Math.min(UNSUNG_SYLLABLE_SECONDS, (end - start) / total)
+    let at = start
+    starts = syllables.map((count) => {
+      const wordStart = at
+      at += count * each
+      return wordStart
+    })
+    lineEnd = at
+  } else {
+    const sung = spans.reduce((sum, span) => sum + span.end - span.start, 0)
+    const onsets = spans.map((span) => span.start)
+    let before = 0
+    starts = syllables.map((count) => {
+      const target = timeInto(spans, (before / total) * sung)
+      before += count
+      const nearest = onsets.reduce(
+        (best, onset) => (Math.abs(onset - target) < Math.abs(best - target) ? onset : best),
+        Number.POSITIVE_INFINITY
+      )
+      return Math.abs(nearest - target) <= SNAP_SECONDS ? nearest : target
+    })
+    lineEnd = spans.at(-1)?.end ?? end
+  }
+  // Each word at least a little after the one before, and inside the line.
+  for (let i = 1; i < starts.length; i++) {
+    starts[i] = Math.max(starts[i] ?? 0, (starts[i - 1] ?? 0) + MIN_WORD_SECONDS)
+  }
+  lineEnd = Math.max(lineEnd, (starts.at(-1) ?? start) + MIN_WORD_SECONDS)
+  return texts.map((text, i) => {
+    const wordStart = starts[i] ?? start
+    const next = starts[i + 1] ?? lineEnd
+    // A word ends with the singing it starts, not across a rest after it.
+    const sungTo = spans.length === 0 ? next : singingFrom(spans, wordStart, next)
+    return {
+      startSeconds: wordStart,
+      endSeconds: Math.min(next, Math.max(sungTo, wordStart + MIN_WORD_SECONDS)),
+      text
+    }
+  })
+}
+
+/**
+ * The notes of a line that runs from `start` to `end`, as `@karaoke/dsp`'s
+ * scorer counts them: those whose middles fall inside it, or up to
+ * `LINE_LEAD_SECONDS` before it. Answers where they start in `notes` and how
+ * many there are.
+ */
+export const lineNotes = (
+  notes: ReadonlyArray<ChartNote>,
+  start: number,
+  end: number
+): { readonly firstNote: number; readonly noteCount: number } => {
+  const first = notes.findIndex((note) => middleOf(note) >= start - LINE_LEAD_SECONDS)
+  if (first === -1) return { firstNote: notes.length, noteCount: 0 }
+  let count = 0
+  for (let i = first; i < notes.length; i++) {
+    const note = notes[i]
+    if (note === undefined || middleOf(note) >= end) break
+    count++
+  }
+  return { firstNote: first, noteCount: count }
+}
+
+/** The lyrics' sung lines, each timed word by word, with its notes. */
+export const linesOf = (
+  lyricLines: ReadonlyArray<LyricLine>,
+  notes: ReadonlyArray<ChartNote>,
+  durationSeconds: number
+): Array<ChartLine> => {
+  const lines: Array<ChartLine> = []
+  lyricLines.forEach((line, index) => {
+    const next = lyricLines[index + 1]
+    const end = next?.startSeconds ?? Math.min(durationSeconds, line.startSeconds + LAST_LINE_SECONDS)
+    let words: Array<ChartWord>
+    const timed = line.words.filter((word) => word.text.trim() !== "")
+    if (timed.length > 0) {
+      const lastSung = notes
+        .filter((note) => note.startSeconds < end && note.endSeconds > line.startSeconds)
+        .at(-1)?.endSeconds
+      const lineEnd = Math.min(end, Math.max(lastSung ?? 0, (timed.at(-1)?.startSeconds ?? 0) + 0.5))
+      words = timed.map((word, i) => ({
+        startSeconds: word.startSeconds,
+        endSeconds: timed[i + 1]?.startSeconds ?? lineEnd,
+        text: word.text.trim()
+      }))
+    } else {
+      const texts = line.text.split(/\s+/u).filter((text) => text !== "")
+      words = timeWords(texts, line.startSeconds, end, notes, lines.at(-1)?.endSeconds)
+    }
+    const first = words[0]
+    const last = words.at(-1)
+    if (first === undefined || last === undefined) return
+    lines.push({
+      startSeconds: first.startSeconds,
+      endSeconds: last.endSeconds,
+      words,
+      ...lineNotes(notes, first.startSeconds, last.endSeconds)
+    })
+  })
+  return lines
+}
+
+/** A song's chart in its own key, as it is kept: the API's `Chart` without the song and key. */
+export type SongChart = Omit<Chart, "videoId" | "keyShift">
+
+/** The chart of a song in its own key: its notes, and its lines when it has timed lyrics. */
+export const chartOf = (track: PitchTrack, lyricLines: ReadonlyArray<LyricLine> | null): SongChart => {
+  const notes = notesOf(track)
+  const durationSeconds = track.midi.length / track.frameRate
+  const lengths = notes.map((note) => note.endSeconds - note.startSeconds)
+  const pitches = notes.map((note) => note.midi)
+  return {
+    tuning: tuningOf(notes),
+    low: notes.length > 0 ? weightedQuantile(pitches, lengths, 0.03) : DEFAULT_LOW,
+    high: notes.length > 0 ? weightedQuantile(pitches, lengths, 0.97) : DEFAULT_HIGH,
+    notes,
+    lines: lyricLines === null ? [] : linesOf(lyricLines, notes, durationSeconds)
+  }
+}
+
+/** The song's chart as the API answers it, its notes moved by `keyShift` semitones. */
+export const chartFor = (videoId: SongId, chart: SongChart, keyShift: KeyShift): Chart => {
+  const { low, high, notes } = transposeSemitones(chart, keyShift)
+  return { videoId, keyShift, tuning: chart.tuning, low, high, notes, lines: chart.lines }
+}

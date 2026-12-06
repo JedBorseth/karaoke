@@ -2,9 +2,9 @@ import { Component } from "@effect/ui"
 import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing"
 import { Locator, Story } from "@effect/ui/testing"
 import { assert, describe, it } from "@effect/vitest"
-import type { Lyrics } from "@karaoke/api"
+import type { Chart, Lyrics } from "@karaoke/api"
 import { Effect } from "effect"
-import { timedLines } from "../domain/LyricTiming.ts"
+import { chartLines, timedLines } from "../domain/LyricTiming.ts"
 import type { EngineStatus, PlaybackState } from "../domain/Playback.ts"
 import { africa, believin, countingIn, entry, prayer, queueState, singing } from "../testing/fixtures.ts"
 import { AdjustAvOffset, UnlockAudio } from "./audio/Playback.ts"
@@ -43,6 +43,34 @@ const africaLyrics: Lyrics = {
   ]
 }
 
+/** Africa's chart: its first line timed word by word against the vocals. */
+const africaChart: Chart = {
+  videoId: africa.videoId,
+  keyShift: 0,
+  tuning: 0,
+  low: 57,
+  high: 64,
+  notes: [
+    { startSeconds: 11.8, endSeconds: 12.4, midi: 57 },
+    { startSeconds: 12.5, endSeconds: 13.6, midi: 64 }
+  ],
+  lines: [
+    {
+      startSeconds: 11.8,
+      endSeconds: 13.6,
+      words: [
+        { startSeconds: 11.8, endSeconds: 12.1, text: "I" },
+        { startSeconds: 12.1, endSeconds: 12.5, text: "hear" },
+        { startSeconds: 12.5, endSeconds: 12.8, text: "the" },
+        { startSeconds: 12.8, endSeconds: 13.1, text: "drums" },
+        { startSeconds: 13.1, endSeconds: 13.6, text: "echoing" }
+      ],
+      firstNote: 0,
+      noteCount: 2
+    }
+  ]
+}
+
 /** The panel's mount with nobody singing. */
 const idleMount = FollowSongClock({ videoId: null, lines: [] })
 
@@ -58,6 +86,7 @@ describe("TvShell", () => {
         )
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
+        .loadFailed("chart", "NotReady")
         .expect(Locator.inside(nowSinging, HtmlLocator.role("heading", { name: "Jed" })))
         .toExist()
         .expect(Locator.inside(nowSinging, Locator.text("Africa")))
@@ -90,6 +119,7 @@ describe("TvShell", () => {
         .expect(Locator.inside(lyricsPanel, Locator.text("Finding the lyrics…")))
         .toExist()
         .loaded("lyrics", africaLyrics)
+        .loadFailed("chart", "NotReady")
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: timedLines(africaLyrics.lines, 240) }))
         .expect(Locator.inside(lyricsPanel, Locator.tag("li")))
         .toHaveCount(2)
@@ -106,6 +136,24 @@ describe("TvShell", () => {
     })
   )
 
+  it.effect("wipes the words as the song's chart times them, once it has one", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
+      s.expectMount(idleMount)
+        .loaded("playback", idle)
+        .loaded("queue", singing([entry("e1", "Jed", africa)]))
+        .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
+        .loaded("lyrics", africaLyrics)
+        .expectMount(FollowSongClock({ videoId: africa.videoId, lines: timedLines(africaLyrics.lines, 240) }))
+        .loaded("chart", africaChart)
+        .expectMount(FollowSongClock({ videoId: africa.videoId, lines: chartLines(africaChart) }))
+        .expect(Locator.inside(lyricsPanel, Locator.tag("li")))
+        .toHaveCount(1)
+        .expect(Locator.inside(lyricsPanel, Locator.text("echoing")))
+        .toHaveAttributes({ "data-word": "" })
+    })
+  )
+
   it.effect("counts the singer in, then shows them singing, paused and finished", () =>
     Effect.gen(function* () {
       const jed = entry("e1", "Jed", africa)
@@ -116,6 +164,7 @@ describe("TvShell", () => {
         .loaded("queue", countingIn([jed, josh], 8_000))
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
+        .loadFailed("chart", "NotReady")
         .expect(Locator.inside(nowSinging, Locator.text("Get ready")))
         .toExist()
         .subscription("countIn:8000", TvShellMessage.Ticked({ now: 2_500 }))
@@ -139,6 +188,7 @@ describe("TvShell", () => {
         .loaded("queue", countingIn([josh]))
         .expectMount(FollowSongClock({ videoId: believin.videoId, lines: [] }))
         .loadFailed("lyrics", "Unavailable")
+        .loadFailed("chart", "NotReady")
         .expect(Locator.inside(nowSinging, HtmlLocator.role("heading", { name: "Josh" })))
         .toExist()
         .expect(Locator.inside(upNext, Locator.text("Nobody yet")))
@@ -186,6 +236,7 @@ describe("TvShell", () => {
       s.loaded("playback", idle)
         .loaded("queue", countingIn([jed]))
         .loadFailed("lyrics", "NotFound")
+        .loadFailed("chart", "NotReady")
       assert.deepStrictEqual(s.subscriptions.slice(1), [
         `playback:${JSON.stringify([jed.id, 1, africa.videoId, 0, 8_000, false, true]).slice(1, -1)}`,
         "playerReports",
@@ -212,6 +263,7 @@ describe("TvShell", () => {
         .loaded("queue", singing([entry("e1", "Jed", africa)]))
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
+        .loadFailed("chart", "NotReady")
         .expect(HtmlLocator.role("status"))
         .toHaveText("Couldn't play this song: no audio")
     })
@@ -225,6 +277,7 @@ describe("TvShell", () => {
         .loaded("queue", singing([entry("e1", "Jed", africa)]))
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
+        .loadFailed("chart", "NotReady")
         .expect(HtmlLocator.role("status"))
         .toHaveText("Press any key or click to turn the sound on")
         .fireDocument("keydown", { key: "Enter" })
@@ -263,6 +316,7 @@ describe("TvShell", () => {
         .loaded("queue", singing(singers.map((singer) => entry(singer, singer, africa))))
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
+        .loadFailed("chart", "NotReady")
         // A sings; B to F are shown; G and H are summarized.
         .expect(Locator.inside(upNext, Locator.text("+2 more")))
         .toExist()

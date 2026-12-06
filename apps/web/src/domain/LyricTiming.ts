@@ -1,12 +1,14 @@
-import type { LyricLine } from "@karaoke/api"
+import type { Chart, LyricLine } from "@karaoke/api"
 import { Schema } from "effect"
 
 /*
  * Timed lyrics as the TV sings them: every sung line with its words, and
- * each word with when its wipe starts and ends. LRCLIB mostly times lines,
- * not words, so a line without word times spreads its words over the time
- * it's sung, longer words taking longer. Breaks (empty lines) aren't rows:
- * they only end the line before them.
+ * each word with when its wipe starts and ends. The song's chart times each
+ * word against the singing in its vocals (`chartLines`). Without one (no
+ * backing track, or not yet), LRCLIB's lines are used as they are: it
+ * mostly times lines, not words, so a line without word times spreads its
+ * words over the time it's sung, longer words taking longer. Breaks (empty
+ * lines) aren't rows: they only end the line before them.
  */
 
 export const TimedWord = Schema.Struct({
@@ -79,6 +81,31 @@ export const timedLines = (lines: ReadonlyArray<LyricLine>, durationSeconds?: nu
     const words =
       line.words.length > 0 ? givenWords(line, endSeconds) : guessWords(line.text, line.startSeconds, endSeconds)
     return words.length === 0 ? [] : [{ startSeconds: line.startSeconds, endSeconds, words }]
+  })
+
+/** A charted line stays lit this long after its last word, unless the next line starts first. */
+export const chartedLineLingerSeconds = 0.4
+
+/**
+ * The chart's lines, with the words timed as the vocals sing them. Each line
+ * ends a moment after its last word, so a long gap after it shows the next
+ * line coming up rather than holding a finished one.
+ */
+export const chartLines = (chart: Chart): ReadonlyArray<TimedLine> =>
+  chart.lines.flatMap((line, index) => {
+    if (line.words.length === 0) return []
+    const next = chart.lines[index + 1]
+    const endSeconds = Math.max(
+      line.endSeconds,
+      Math.min(line.endSeconds + chartedLineLingerSeconds, next?.startSeconds ?? Number.POSITIVE_INFINITY)
+    )
+    return [
+      {
+        startSeconds: line.startSeconds,
+        endSeconds,
+        words: line.words
+      }
+    ]
   })
 
 /** Where the singing is among the lines. */

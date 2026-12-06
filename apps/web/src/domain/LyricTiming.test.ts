@@ -1,6 +1,9 @@
 import { assert, describe, it } from "@effect/vitest"
 import type { LyricLine } from "@karaoke/api"
+import { type Chart, type ChartLine, SongId } from "@karaoke/api"
 import {
+  chartedLineLingerSeconds,
+  chartLines,
   guessedLineShare,
   lineState,
   lyricCursor,
@@ -72,6 +75,61 @@ describe("timedLines", () => {
   it("gives the last line a few seconds when the song's length is unknown", () => {
     const [timed] = timedLines([line(100, "Bye")])
     assert.strictEqual(timed?.endSeconds, 106)
+  })
+})
+
+describe("chartLines", () => {
+  const charted = (startSeconds: number, words: ReadonlyArray<readonly [string, number, number]>): ChartLine => ({
+    startSeconds,
+    endSeconds: words.at(-1)?.[2] ?? startSeconds,
+    words: words.map(([text, start, end]) => ({ text, startSeconds: start, endSeconds: end })),
+    firstNote: 0,
+    noteCount: 0
+  })
+  const chart = (lines: ReadonlyArray<ChartLine>): Chart => ({
+    videoId: SongId.make("fJ9rUzIMcZQ"),
+    keyShift: 0,
+    tuning: 0,
+    low: 48,
+    high: 72,
+    notes: [],
+    lines
+  })
+
+  it("keeps each word's time from the chart", () => {
+    const [first] = chartLines(
+      chart([
+        charted(10, [
+          ["I", 10, 10.3],
+          ["bless", 10.3, 11.2],
+          ["the", 11.2, 11.4],
+          ["rains", 11.4, 12.6]
+        ])
+      ])
+    )
+    assert.deepStrictEqual(first?.words, [
+      { text: "I", startSeconds: 10, endSeconds: 10.3 },
+      { text: "bless", startSeconds: 10.3, endSeconds: 11.2 },
+      { text: "the", startSeconds: 11.2, endSeconds: 11.4 },
+      { text: "rains", startSeconds: 11.4, endSeconds: 12.6 }
+    ])
+    assert.strictEqual(first?.startSeconds, 10)
+  })
+
+  it("holds a line a moment after its last word, but not into the next line", () => {
+    const lines = chartLines(
+      chart([charted(10, [["far", 10, 11]]), charted(20, [["away", 20, 21]]), charted(21.1, [["now", 21.1, 22]])])
+    )
+    assert.deepStrictEqual(
+      lines.map(({ startSeconds, endSeconds }) => [startSeconds, endSeconds]),
+      [
+        [10, 11 + chartedLineLingerSeconds],
+        [20, 21.1],
+        [21.1, 22 + chartedLineLingerSeconds]
+      ]
+    )
+    // In the gap, the next line is coming up.
+    assert.deepStrictEqual(lyricCursor(lines, 15), { index: 1, singing: false })
   })
 })
 

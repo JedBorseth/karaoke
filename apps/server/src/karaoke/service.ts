@@ -23,6 +23,8 @@ import { AudioStore } from "../audio/audioStore.ts"
 import { queueVideoIds } from "../audio/queuePrefetch.ts"
 import { Queue } from "../Queue.ts"
 import { type KaraokePart, makeKaraokeCache, type TrackFile } from "./cache.ts"
+import type { SongChart } from "./chart.ts"
+import { ChartLyrics, makeChartStore } from "./charts.ts"
 import {
   type Device,
   type DeviceSetting,
@@ -51,7 +53,8 @@ import {
  * by HT-Demucs (`runner.ts`) and kept on disk (`cache.ts`). The singer
  * queue drives it: its songs download ahead (the prefetcher), and as each
  * one lands (`afterDownload`), one worker separates them in queue order, one
- * song at a time, on the GPU when there is one. Every change to a queued
+ * song at a time, on the GPU when there is one, and charts each one's
+ * melody and word timing (`charts.ts`). Every change to a queued
  * song's prep status is pushed to `statuses`; the session (`Session.ts`)
  * sends it with the queue on `GET /queue/events`, and holds a song's turn
  * until its backing track is ready.
@@ -95,6 +98,8 @@ export class KaraokePrep extends Context.Service<
     readonly downloadFailed: (videoId: string, message: string) => Effect.Effect<void>
     /** A made track's file, when the song has one. */
     readonly file: (videoId: string, part: KaraokePart) => Effect.Effect<Option.Option<TrackFile>>
+    /** A made track's chart, in the song's own key, when the song has one. */
+    readonly chart: (videoId: string) => Effect.Effect<Option.Option<SongChart>>
   }
 >()("karaoke/KaraokePrep") {
   /** No separation: no statuses and no tracks, and the queue as it is. For tests and in-process servers. */
@@ -104,7 +109,8 @@ export class KaraokePrep extends Context.Service<
       annotate: Effect.succeed,
       afterDownload: () => Effect.void,
       downloadFailed: () => Effect.void,
-      file: () => Effect.succeedNone
+      file: () => Effect.succeedNone,
+      chart: () => Effect.succeedNone
     })
   )
 }
@@ -155,6 +161,7 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
     const store = yield* AudioStore
     const queue = yield* Queue
+    const lyrics = yield* ChartLyrics
 
     const dataDir = yield* Config.String("KARAOKE_DATA_DIR").pipe(Config.withDefault("./data"))
     const directory = path.resolve(dataDir, "karaoke")
@@ -174,6 +181,7 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
     const cache = makeKaraokeCache(fs, path, directory, maxBytes)
     // No run is going yet, so every `.part` folder is a leftover.
     yield* cache.dropStrays
+    const charts = makeChartStore(cache, lyrics.lines, () => Date.now())
 
     // DEVICE
 
@@ -358,6 +366,14 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         yield* cache
           .keep(videoId, Date.now(), used)
           .pipe(Effect.mapError((message) => new SeparationError({ message })))
+        // Charted before it reads ready, so the TV finds the chart with the song.
+        const chart = yield* charts.chart(videoId)
+        if (Option.isSome(chart)) {
+          yield* Effect.logInfo(
+            `Charted ${chart.value.notes.length} notes and ${chart.value.lines.length} lines of lyrics`,
+            videoId
+          )
+        }
         yield* update((s) => ({ ...s, ready: new Set([...s.ready, videoId]) }))
         yield* Effect.logInfo(
           `Separated the vocals in ${Math.round((Date.now() - started) / 1000)} s on ${used}`,
@@ -444,7 +460,8 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
               }
             : s
         ),
-      file: (videoId, part) => cache.file(videoId, part)
+      file: (videoId, part) => cache.file(videoId, part),
+      chart: charts.chart
     })
   })
 )

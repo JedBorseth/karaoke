@@ -1,0 +1,160 @@
+import { ChartLine, ChartNote, type LyricLine, SongId } from "@karaoke/api"
+import { Context, Effect, Layer, Option, Result, Schema } from "effect"
+import { Catalog } from "../catalog/index.ts"
+import { queryOf } from "../lyrics/lrclib.ts"
+import { TimedLyrics } from "../lyrics/service.ts"
+import type { KaraokeCache } from "./cache.ts"
+import { chartOf, type SongChart } from "./chart.ts"
+import { pitchTrackOf } from "./track.ts"
+
+/*
+ * Each made track's chart, kept beside it as `chart.json`. The prep worker
+ * makes it as soon as the vocals are out (so it is ready with the song);
+ * asking for a chart that isn't there makes it then. It is made again when
+ * the charting changes (`CHART_VERSION`), and a chart made without lyrics
+ * a week later, as LRCLIB keeps growing. When the lyrics can't be looked up
+ * just now (LRCLIB down), the chart is answered with its notes alone and not
+ * kept, so the next ask tries again.
+ */
+
+/** Changes when charts come out differently, so kept ones are made again. */
+export const CHART_VERSION = 1
+
+export const CHART_FILE = "chart.json"
+export const PITCH_FILE = "pitch.json"
+
+/** A chart made without lyrics is made again after this long. */
+export const LYRICS_RETRY_MS = 7 * 24 * 60 * 60 * 1000
+
+/** The lyrics a chart is timed to. */
+export class ChartLyrics extends Context.Service<
+  ChartLyrics,
+  {
+    /** A song's timed lyric lines; none when it has none. Failing means they couldn't be looked up just now. */
+    readonly lines: (videoId: string) => Effect.Effect<Option.Option<ReadonlyArray<LyricLine>>, string>
+  }
+>()("karaoke/ChartLyrics") {
+  /** The lines `GET /lyrics/:videoId` answers: the catalog's song, looked up on LRCLIB. Needs `Catalog` and `TimedLyrics`. */
+  static readonly layer = Layer.effect(ChartLyrics)(
+    Effect.gen(function* () {
+      const catalog = yield* Catalog
+      const lyrics = yield* TimedLyrics
+      const isSongId = Schema.is(SongId)
+      return ChartLyrics.of({
+        lines: (videoId) =>
+          Effect.gen(function* () {
+            if (!isSongId(videoId)) return Option.none()
+            const query = queryOf(yield* catalog.getById(videoId))
+            if (Option.isNone(query)) return Option.none()
+            return Option.some((yield* lyrics.lookup(query.value)).lines)
+          }).pipe(
+            Effect.catchTags({
+              SongNotFound: () => Effect.succeedNone,
+              LyricsNotFound: () => Effect.succeedNone
+            }),
+            Effect.mapError((error) => `${error._tag}: ${error.message}`)
+          )
+      })
+    })
+  )
+
+  /** No lyrics for any song: charts of notes alone. */
+  static readonly layerNone = Layer.succeed(ChartLyrics)(ChartLyrics.of({ lines: () => Effect.succeedNone }))
+}
+
+const StoredChart = Schema.Struct({
+  version: Schema.Number,
+  madeAt: Schema.Number,
+  hasLyrics: Schema.Boolean,
+  chart: Schema.Struct({
+    tuning: Schema.Finite,
+    low: Schema.Finite,
+    high: Schema.Finite,
+    notes: Schema.Array(ChartNote),
+    lines: Schema.Array(ChartLine)
+  })
+})
+type StoredChart = typeof StoredChart.Type
+const StoredJson = Schema.fromJsonString(Schema.toCodecJson(StoredChart))
+const decodeStored = Schema.decodeUnknownOption(StoredJson)
+const encodeStored = Schema.encodeSync(StoredJson)
+
+/** Notes' times and pitches are kept to the millisecond and the cent: plenty, and a third of the size. */
+const round = (value: number, places: number) => Math.round(value * 10 ** places) / 10 ** places
+
+const compact = (chart: SongChart): SongChart => ({
+  tuning: round(chart.tuning, 3),
+  low: round(chart.low, 2),
+  high: round(chart.high, 2),
+  notes: chart.notes.map((note) => ({
+    startSeconds: round(note.startSeconds, 3),
+    endSeconds: round(note.endSeconds, 3),
+    midi: round(note.midi, 2)
+  })),
+  lines: chart.lines.map((line) => ({
+    ...line,
+    startSeconds: round(line.startSeconds, 3),
+    endSeconds: round(line.endSeconds, 3),
+    words: line.words.map((word) => ({
+      ...word,
+      startSeconds: round(word.startSeconds, 3),
+      endSeconds: round(word.endSeconds, 3)
+    }))
+  }))
+})
+
+/** `chart.json`'s text. */
+export const chartText = (chart: SongChart, hasLyrics: boolean, madeAt: number): string =>
+  encodeStored({ version: CHART_VERSION, madeAt, hasLyrics, chart: compact(chart) })
+
+/** Whether a kept chart can be used as it is at `now`. */
+export const isCurrentChart = (stored: StoredChart, now: number): boolean =>
+  stored.version === CHART_VERSION && (stored.hasLyrics || now - stored.madeAt < LYRICS_RETRY_MS)
+
+/** The kept chart in `text`, if it is current at `now`. */
+export const keptChart = (text: string, now: number): Option.Option<SongChart> =>
+  Option.map(
+    Option.filter(decodeStored(text), (stored) => isCurrentChart(stored, now)),
+    (stored) => stored.chart
+  )
+
+export interface ChartStore {
+  /** The song's chart in its own key: kept, or made now. None until its track is made. */
+  readonly chart: (videoId: string) => Effect.Effect<Option.Option<SongChart>>
+}
+
+export const makeChartStore = (
+  cache: KaraokeCache,
+  lyricsOf: ChartLyrics["Service"]["lines"],
+  now: () => number
+): ChartStore => {
+  const make = (videoId: string) =>
+    Effect.gen(function* () {
+      const maybeText = yield* cache.readText(videoId, PITCH_FILE)
+      if (Option.isNone(maybeText)) return Option.none<SongChart>()
+      const maybeTrack = pitchTrackOf(maybeText.value)
+      if (Option.isNone(maybeTrack)) {
+        yield* Effect.logWarning(`The song's ${PITCH_FILE} is unreadable; it has no chart`, videoId)
+        return Option.none<SongChart>()
+      }
+      const lyrics = yield* Effect.result(lyricsOf(videoId))
+      const lines = Result.isSuccess(lyrics) ? Option.getOrNull(lyrics.success) : null
+      const chart = compact(chartOf(maybeTrack.value, lines))
+      if (Result.isSuccess(lyrics)) {
+        yield* cache
+          .writeText(videoId, CHART_FILE, chartText(chart, lines !== null, now()))
+          .pipe(Effect.catch((message) => Effect.logWarning("Couldn't keep the song's chart", videoId, message)))
+      } else {
+        yield* Effect.logWarning("Charting without lyrics for now: they couldn't be looked up", videoId, lyrics.failure)
+      }
+      return Option.some(chart)
+    }).pipe(Effect.withSpan("ChartStore.make", { attributes: { videoId } }))
+
+  return {
+    chart: (videoId) =>
+      Effect.gen(function* () {
+        const kept = Option.flatMap(yield* cache.readText(videoId, CHART_FILE), (text) => keptChart(text, now()))
+        return Option.isSome(kept) ? kept : yield* make(videoId)
+      })
+  }
+}
