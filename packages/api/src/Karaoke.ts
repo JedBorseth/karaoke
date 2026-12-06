@@ -17,6 +17,11 @@ import { SongId } from "./Song.ts"
  * - `Failed`: separating or downloading it failed; `message` says why.
  * - `Unavailable`: this server can't separate vocals (no separation model);
  *   the song plays with its original vocals.
+ * - `ChangingKey`: the entry asked for another key (`QueueEntry.keyShift`),
+ *   and its backing track is being moved there; `progress` goes from 0 to 1
+ *   (0 while it waits its turn). Ready to sing once it is done.
+ * - `KeyFailed`: moving the backing track to the entry's key failed or this
+ *   server can't (`message` says why); the song plays in its original key.
  */
 export const PrepStatus = Schema.Union([
   Schema.TaggedStruct("Downloading", {}),
@@ -26,7 +31,11 @@ export const PrepStatus = Schema.Union([
   }),
   Schema.TaggedStruct("Ready", {}),
   Schema.TaggedStruct("Failed", { message: Schema.String }),
-  Schema.TaggedStruct("Unavailable", { message: Schema.String })
+  Schema.TaggedStruct("Unavailable", { message: Schema.String }),
+  Schema.TaggedStruct("ChangingKey", {
+    progress: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 1 }))
+  }),
+  Schema.TaggedStruct("KeyFailed", { message: Schema.String })
 ])
 export type PrepStatus = typeof PrepStatus.Type
 
@@ -37,11 +46,15 @@ export class KaraokeTrackNotReady extends Schema.TaggedError<KaraokeTrackNotRead
   { httpApiStatus: 404 }
 ) {}
 
+/** The most a song can be moved up or down, in semitones. */
+export const MAX_KEY_SHIFT = 6
+
 /**
  * A key change, in whole semitones: positive moves the song up, negative
- * down. A song can move half an octave either way.
+ * down, 0 is the song's own key. A song can move half an octave either way,
+ * tempo unchanged.
  */
-export const KeyShift = Schema.Int.check(Schema.isBetween({ minimum: -6, maximum: 6 }))
+export const KeyShift = Schema.Int.check(Schema.isBetween({ minimum: -MAX_KEY_SHIFT, maximum: MAX_KEY_SHIFT }))
 export type KeyShift = typeof KeyShift.Type
 
 const Seconds = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))
@@ -99,6 +112,25 @@ export const Chart = Schema.Struct({
 })
 export type Chart = typeof Chart.Type
 
+/** A key shift in a path: `-3`, `2` or `+2`, never 0 (the unshifted track has its own URL). */
+export const KeyShiftParam = Schema.NumberFromString.pipe(
+  Schema.decodeTo(KeyShift.check(Schema.makeFilter((n) => n !== 0, { expected: "a key shift other than 0" })))
+)
+
+/** That song has no backing track in that key yet: its prep status is not `Ready` (or it failed). */
+export class ShiftedTrackNotReady extends Schema.TaggedError<ShiftedTrackNotReady>()(
+  "ShiftedTrackNotReady",
+  { videoId: SongId, keyShift: KeyShift },
+  { httpApiStatus: 404 }
+) {}
+
+/** This server can't change keys: its ffmpeg has no `rubberband` filter. */
+export class KeyChangeUnavailable extends Schema.TaggedError<KeyChangeUnavailable>()(
+  "KeyChangeUnavailable",
+  { message: Schema.String },
+  { httpApiStatus: 409 }
+) {}
+
 const trackEndpoint = <const Name extends string>(name: Name, path: `/${string}`, description: string) =>
   HttpApiEndpoint.get(name, path, {
     params: { videoId: SongId },
@@ -106,6 +138,14 @@ const trackEndpoint = <const Name extends string>(name: Name, path: `/${string}`
     headers: { range: Schema.optional(Schema.String) },
     success: HttpApiSchema.StreamUint8Array({ contentType: "audio/mp4" }),
     error: KaraokeTrackNotReady
+  }).annotate(OpenApi.Description, description)
+
+const shiftedEndpoint = <const Name extends string>(name: Name, path: `/${string}`, description: string) =>
+  HttpApiEndpoint.get(name, path, {
+    params: { videoId: SongId, keyShift: KeyShiftParam },
+    headers: { range: Schema.optional(Schema.String) },
+    success: HttpApiSchema.StreamUint8Array({ contentType: "audio/mp4" }),
+    error: ShiftedTrackNotReady
   }).annotate(OpenApi.Description, description)
 
 export class KaraokeApi extends HttpApiGroup.make("karaoke")
@@ -128,6 +168,18 @@ export class KaraokeApi extends HttpApiGroup.make("karaoke")
     }).annotate(
       OpenApi.Description,
       "The song's melody and word timing, its notes moved by `keyShift` semitones (default 0). 404 until its prep status is Ready."
+    ),
+    shiftedEndpoint(
+      "shiftedInstrumental",
+      "/:videoId/keys/:keyShift/instrumental.m4a",
+      "The instrumental moved `keyShift` semitones (-6 to 6, not 0), tempo unchanged, with byte ranges. " +
+        "Rendered for queue entries that ask for that key; 404 until the entry's prep status is Ready."
+    ),
+    shiftedEndpoint(
+      "shiftedOriginal",
+      "/:videoId/keys/:keyShift/original.m4a",
+      "The original song (vocals and all) moved `keyShift` semitones, for songs without an instrumental " +
+        "(no separation model, or separating failed). 404 until rendered."
     )
   )
   .prefix("/karaoke")

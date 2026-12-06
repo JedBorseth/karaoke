@@ -25,4 +25,15 @@ describe("prepLabel", () => {
       tone: "off"
     })
   })
+
+  it("shows the key change, and says when the song stays in its own key", () => {
+    assert.deepStrictEqual(prepLabel({ _tag: "ChangingKey", progress: 0.25 }), {
+      text: "Changing key… 25%",
+      tone: "working"
+    })
+    assert.deepStrictEqual(prepLabel({ _tag: "KeyFailed", message: "no rubberband" }), {
+      text: "Original key",
+      tone: "off"
+    })
+  })
 })

@@ -1,4 +1,4 @@
-import { Api, LyricsNotFound } from "@karaoke/api"
+import { Api, EntryOnStage, LyricsNotFound, onStage } from "@karaoke/api"
 import { Effect, Layer, Option } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { HttpApiBuilder, HttpApiScalar } from "effect/http-api"
@@ -11,6 +11,8 @@ import { AudioRoutes } from "./audio/routes.ts"
 import { Catalog } from "./catalog/index.ts"
 import { Database } from "./db/Database.ts"
 import { ChartLyrics } from "./karaoke/charts.ts"
+import { KaraokeJobs } from "./karaoke/jobs.ts"
+import { KeyShifts, KeyShiftsLive } from "./karaoke/keyService.ts"
 import { KaraokeHandlers } from "./karaoke/routes.ts"
 import { KaraokePrep, KaraokePrepLive } from "./karaoke/service.ts"
 import { Lrclib, queryOf } from "./lyrics/lrclib.ts"
@@ -33,23 +35,35 @@ const SongsHandlers = HttpApiBuilder.group(
   })
 )
 
-/** Needs `Queue`, `KaraokePrep` and `Session`. */
+/** Needs `Queue`, `KaraokePrep`, `KeyShifts` and `Session`. */
 export const QueueHandlers = HttpApiBuilder.group(
   Api,
   "queue",
   Effect.fn(function* (handlers) {
     const queue = yield* Queue
     const prep = yield* KaraokePrep
+    const keys = yield* KeyShifts
     const session = yield* Session
+    // Another key needs a server that can render one.
+    const checkKey = (keyShift: number | undefined) =>
+      keyShift === undefined || keyShift === 0 ? Effect.void : keys.check
     return handlers.handleAll({
-      // Each entry carries its song's prep status (vocal separation); the
-      // session's stream sends it too, "Preparing… 40%".
-      list: () => Effect.flatMap(queue.list, prep.annotate),
+      // Each entry carries its song's prep status (vocal separation, then its
+      // key change); the session's stream sends it too, "Preparing… 40%".
+      list: () => queue.list.pipe(Effect.flatMap(prep.annotate), Effect.flatMap(keys.annotate)),
       events: () => Effect.succeed(session.watch),
-      enqueue: ({ payload }) => queue.enqueue(payload),
+      enqueue: ({ payload }) => Effect.andThen(checkKey(payload.keyShift), queue.enqueue(payload)),
       next: () => queue.next,
       remove: ({ params }) => queue.remove(params.id),
-      move: ({ params, payload }) => queue.move(params.id, payload.before)
+      move: ({ params, payload }) => queue.move(params.id, payload.before),
+      setKey: ({ params, payload }) =>
+        Effect.gen(function* () {
+          // The TV is already playing it (or about to) in the key it has.
+          const { stage } = yield* session.state
+          if (onStage(stage)?.id === params.id) return yield* new EntryOnStage({ id: params.id })
+          yield* checkKey(payload.keyShift)
+          return yield* queue.setKey(params.id, payload.keyShift)
+        })
     })
   })
 )
@@ -125,7 +139,7 @@ export const ApiHandlers = Layer.mergeAll(
   Layer.mergeAll(QueueHandlers, SessionHandlers).pipe(Layer.provide(Session.layer)),
   LyricsHandlers.pipe(Layer.provide(LyricsStub)),
   KaraokeHandlers
-).pipe(Layer.provide(Queue.layerMemory), Layer.provide(KaraokePrep.layerNone))
+).pipe(Layer.provide(Queue.layerMemory), Layer.provide(KaraokePrep.layerNone), Layer.provide(KeyShifts.layerNone))
 
 /**
  * The HttpApi routes alone, backed by the in-memory catalog, without docs or
@@ -150,14 +164,18 @@ const PrefetchHooks = Layer.mergeAll(
 )
 
 /**
- * YouTube audio: yt-dlp links, the disk cache and the prefetcher, and the
- * vocal separation and charting of the queue's songs once they are
- * downloaded. Needs the `Queue`, `Catalog`, `TimedLyrics` and the platform's
- * FileSystem, Path and ChildProcessSpawner (NodeServices).
+/**
+ * YouTube audio: yt-dlp links, the disk cache and the prefetcher, the vocal
+ * separation and charting of the queue's songs once they are downloaded, and
+ * their key changes, taking turns (`KaraokeJobs`). Needs the `Queue`,
+ * `Catalog`, `TimedLyrics` and the platform's FileSystem, Path and
+ * ChildProcessSpawner (NodeServices).
  */
 const AudioLive = PrefetcherLive.pipe(
   Layer.provide(PrefetchHooks),
+  Layer.provideMerge(KeyShiftsLive),
   Layer.provideMerge(KaraokePrepLive.pipe(Layer.provide(ChartLyrics.layer))),
+  Layer.provideMerge(KaraokeJobs.layer),
   Layer.provideMerge(AudioStoreLive),
   Layer.provideMerge(AudioSourceLive)
 )

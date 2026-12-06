@@ -1,5 +1,6 @@
 import { NothingOnStage, NotSinging, type PlayerReport, type QueueEntry, QueueState, SessionState } from "@karaoke/api"
 import { Clock, Context, Effect, Layer, Option, Scope, Semaphore, Stream, SubscriptionRef } from "effect"
+import { KeyShifts } from "../karaoke/keyService.ts"
 import { KaraokePrep } from "../karaoke/service.ts"
 import { readyToSing, samePreps } from "../karaoke/status.ts"
 import { Queue } from "../Queue.ts"
@@ -17,7 +18,7 @@ import { deadlineOf, type Event, initialModel, type Model, type Rejection, updat
 interface Snapshot {
   /** The queue as `Queue` has it. */
   readonly queued: ReadonlyArray<QueueEntry>
-  /** The same entries, each with its song's prep status (vocal separation). */
+  /** The same entries, each with its prep status (vocal separation, then its key change). */
   readonly entries: ReadonlyArray<QueueEntry>
   readonly session: SessionState
 }
@@ -36,12 +37,14 @@ export class Session extends Context.Service<
     report(report: PlayerReport): Effect.Effect<SessionState>
   }
 >()("karaoke/Session") {
-  /** One session for the room's queue. Needs `Queue` and `KaraokePrep`. */
+  /** One session for the room's queue. Needs `Queue`, `KaraokePrep` and `KeyShifts`. */
   static readonly layer = Layer.effect(
     Session,
     Effect.gen(function* () {
       const queue = yield* Queue
       const prep = yield* KaraokePrep
+      const keys = yield* KeyShifts
+      const annotate = (entries: ReadonlyArray<QueueEntry>) => Effect.flatMap(prep.annotate(entries), keys.annotate)
       const scope = yield* Scope.Scope
       const lock = yield* Semaphore.make(1)
 
@@ -50,7 +53,7 @@ export class Session extends Context.Service<
       const initial = yield* queue.list
       const live = yield* SubscriptionRef.make<Snapshot>({
         queued: initial,
-        entries: yield* prep.annotate(initial),
+        entries: yield* annotate(initial),
         session: toSessionState()
       })
 
@@ -69,7 +72,7 @@ export class Session extends Context.Service<
             Effect.gen(function* () {
               const now = yield* Clock.currentTimeMillis
               const queued = yield* queue.list
-              const entries = yield* prep.annotate(queued)
+              const entries = yield* annotate(queued)
               // A song's turn waits until its backing track is ready (or never will be).
               const outcome = update(model, event, { now, queue: entries, isReady: readyToSing })
               if (outcome._tag === "Rejected") return yield* Effect.fail(outcome.reason)
@@ -81,7 +84,7 @@ export class Session extends Context.Service<
                 yield* (sung ? queue.sing(id) : queue.remove(id)).pipe(Effect.ignore)
               }
               const latestQueued = Option.isSome(outcome.finished) ? yield* queue.list : queued
-              const latest = latestQueued === queued ? entries : yield* prep.annotate(latestQueued)
+              const latest = latestQueued === queued ? entries : yield* annotate(latestQueued)
               const published = yield* SubscriptionRef.get(live)
               if (outcome.broadcast || latestQueued !== published.queued || !samePreps(latest, published.entries)) {
                 yield* SubscriptionRef.set(live, { queued: latestQueued, entries: latest, session: toSessionState() })
@@ -100,8 +103,8 @@ export class Session extends Context.Service<
 
       // Subscribe before reading the queue, so no change slips between the
       // two. A song's prep status changing is news too: "Preparing… 40%",
-      // and its turn once it is ready.
-      yield* Stream.merge(queue.changes, prep.statuses).pipe(
+      // and its turn once it is ready (in the singer's key).
+      yield* Stream.merge(queue.changes, Stream.merge(prep.statuses, keys.changes)).pipe(
         Stream.runForEach(() => apply({ _tag: "QueueChanged" }).pipe(Effect.ignore)),
         Effect.forkScoped({ startImmediately: true })
       )

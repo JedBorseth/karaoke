@@ -172,7 +172,13 @@ const makeBrowser = Effect.gen(function* () {
   let transport: Transport = stopped
   let clock: OutputClock = emptyOutputClock
   let track:
-    | { readonly trackId: string; readonly videoId: SongId; readonly source: TrackSource; readonly buffer: AudioBuffer }
+    | {
+        readonly trackId: string
+        readonly videoId: SongId
+        readonly source: TrackSource
+        readonly keyShift: number
+        readonly buffer: AudioBuffer
+      }
     | undefined
   let node: AudioBufferSourceNode | undefined
 
@@ -245,6 +251,7 @@ const makeBrowser = Effect.gen(function* () {
       trackId: loaded.trackId,
       videoId: loaded.videoId,
       source: loaded.source,
+      keyShift: loaded.keyShift,
       durationSeconds: loaded.buffer.duration
     })
   }
@@ -266,9 +273,9 @@ const makeBrowser = Effect.gen(function* () {
   const fetchFirst = (request: TrackRequest) =>
     Effect.gen(function* () {
       let reason = "no recording to try"
-      for (const { source, url } of trackUrls(request.videoId, request.prefer)) {
+      for (const { source, keyShift, url } of trackUrls(request.videoId, request.prefer, request.keyShift)) {
         const fetched = yield* Effect.result(fetchAudio(url))
-        if (fetched._tag === "Success") return { source, buffer: fetched.success }
+        if (fetched._tag === "Success") return { source, keyShift, buffer: fetched.success }
         reason = fetched.failure.message
       }
       return yield* new TrackUnavailable({ message: reason })
@@ -285,14 +292,14 @@ const makeBrowser = Effect.gen(function* () {
   const load = (request: TrackRequest) =>
     Effect.gen(function* () {
       const gain = yield* Effect.forkChild(loudnessGain(request.videoId))
-      const { source, buffer } = yield* fetchFirst(request)
+      const { source, keyShift, buffer } = yield* fetchFirst(request)
       const factor = yield* Fiber.join(gain).pipe(
         Effect.timeoutOption(loudnessGraceTime),
         Effect.map(Option.getOrElse(() => 1))
       )
       yield* Effect.sync(() => {
         music.gain.setValueAtTime(factor, context.currentTime)
-        track = { trackId: request.trackId, videoId: request.videoId, source, buffer }
+        track = { trackId: request.trackId, videoId: request.videoId, source, keyShift, buffer }
         wake()
         startNode(request.startAtSeconds ?? 0)
       })
@@ -324,11 +331,11 @@ const makeBrowser = Effect.gen(function* () {
       }),
     pause: Effect.sync(() => {
       if (playback._tag !== "Playing") return
-      const { trackId, videoId, source, durationSeconds } = playback
+      const { trackId, videoId, source, keyShift, durationSeconds } = playback
       transport = pauseAt(transport, context.currentTime)
       stopNode()
       const positionSeconds = transport._tag === "Paused" ? transport.songSeconds : 0
-      setPlayback({ _tag: "Paused", trackId, videoId, source, durationSeconds, positionSeconds })
+      setPlayback({ _tag: "Paused", trackId, videoId, source, keyShift, durationSeconds, positionSeconds })
     }),
     resume: Effect.sync(() => {
       if (playback._tag !== "Paused") return

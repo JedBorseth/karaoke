@@ -2,7 +2,9 @@ import {
   Api,
   type Chart,
   type Enqueue,
+  type EntryOnStage,
   type KaraokeTrackNotReady,
+  type KeyChangeUnavailable,
   type Lyrics,
   type LyricsNotFound,
   type NothingOnStage,
@@ -37,7 +39,14 @@ export class KaraokeApi extends Context.Service<
   KaraokeApi,
   {
     readonly searchSongs: (search: string) => Effect.Effect<ReadonlyArray<Song>, ApiUnavailable>
-    readonly enqueue: (input: Enqueue) => Effect.Effect<QueueEntry, SongNotFound | ApiUnavailable>
+    readonly enqueue: (
+      input: Enqueue
+    ) => Effect.Effect<QueueEntry, SongNotFound | KeyChangeUnavailable | ApiUnavailable>
+    /** Sing a queued entry's song in another key (semitones from its own). */
+    readonly setKey: (
+      id: QueueEntryId,
+      keyShift: number
+    ) => Effect.Effect<QueueEntry, QueueEntryNotFound | EntryOnStage | KeyChangeUnavailable | ApiUnavailable>
     /**
      * The queue and the session on connect and after every change, with the
      * stage's times on this device's clock (`inLocalTime`). Reconnects on its
@@ -97,6 +106,8 @@ export class KaraokeApi extends Context.Service<
           Stream.retry(Schedule.min([Schedule.exponential("250 millis"), Schedule.spaced("5 seconds")])),
           Stream.orDie
         ),
+        setKey: (id, keyShift) =>
+          client.queue.setKey({ params: { id }, payload: { keyShift } }).pipe(Effect.catchTags(transport)),
         controlStage: (control) => stageControls[control](),
         moveEntry: (id, before) =>
           client.queue.move({ params: { id }, payload: { before } }).pipe(Effect.catchTags(transport)),

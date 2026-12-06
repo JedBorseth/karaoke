@@ -1,5 +1,5 @@
 import type { CatalogUnavailable, SongNotFound } from "@karaoke/api"
-import { type Enqueue, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound, Song } from "@karaoke/api"
+import { type Enqueue, KeyShift, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound, Song } from "@karaoke/api"
 import { Array as Arr, Context, DateTime, Effect, Layer, Option, Result, Schema, Stream, SubscriptionRef } from "effect"
 import { Catalog } from "./catalog/index.ts"
 import { Database } from "./db/Database.ts"
@@ -32,6 +32,8 @@ export class Queue extends Context.Service<
      * null. Moving an entry before itself, or to where it already is, changes nothing.
      */
     move(id: QueueEntryId, before: QueueEntryId | null): Effect.Effect<void, QueueEntryNotFound>
+    /** Change the key an entry's song is sung in; answers the entry after. */
+    setKey(id: QueueEntryId, keyShift: KeyShift): Effect.Effect<QueueEntry, QueueEntryNotFound>
     /** Everyone who has queued a song, most recent first. */
     singers: Effect.Effect<ReadonlyArray<string>>
     /** The last `RECENTLY_SUNG_LIMIT` songs sung, most recent first. */
@@ -66,6 +68,7 @@ export interface QueueStore {
   readonly remove: (id: QueueEntryId) => Effect.Effect<void>
   /** Puts the queue in this order (the same entries, reordered). */
   readonly reorder: (entries: ReadonlyArray<QueueEntry>) => Effect.Effect<void>
+  readonly setKey: (id: QueueEntryId, keyShift: KeyShift) => Effect.Effect<void>
   readonly singers: Effect.Effect<ReadonlyArray<string>>
   readonly recentlySung: Effect.Effect<ReadonlyArray<SungSong>>
 }
@@ -87,7 +90,8 @@ export const makeQueue = Effect.fnUntraced(function* (store: QueueStore) {
         id: QueueEntryId.make(crypto.randomUUID()),
         singer: input.singer,
         song,
-        queuedAt: yield* DateTime.now
+        queuedAt: yield* DateTime.now,
+        keyShift: input.keyShift ?? 0
       })
       return yield* SubscriptionRef.modifyEffect(entries, (current) =>
         store.add(entry).pipe(Effect.as([entry, [...current, entry]] as const))
@@ -127,6 +131,16 @@ export const makeQueue = Effect.fnUntraced(function* (store: QueueStore) {
           })
         })
       ),
+    setKey: (id, keyShift) =>
+      SubscriptionRef.modifyEffect(entries, (current) => {
+        const entry = current.find((e) => e.id === id)
+        if (entry === undefined) return Effect.fail(new QueueEntryNotFound({ id }))
+        if (entry.keyShift === keyShift) return Effect.succeed([entry, current] as const)
+        const changed = new QueueEntry({ ...entry, keyShift })
+        return store
+          .setKey(id, keyShift)
+          .pipe(Effect.as([changed, current.map((e) => (e.id === id ? changed : e))] as const))
+      }),
     singers: store.singers,
     recentlySung: store.recentlySung
   })
@@ -150,6 +164,7 @@ export const memoryStore = (): QueueStore => {
       }),
     remove: () => Effect.void,
     reorder: () => Effect.void,
+    setKey: () => Effect.void,
     singers: Effect.sync(() => Arr.reverse(Array.from(singers.keys()))),
     recentlySung: Effect.sync(() => Arr.reverse(sung).slice(0, RECENTLY_SUNG_LIMIT))
   }
@@ -162,7 +177,8 @@ const EntryRow = Schema.Struct({
   id: QueueEntryId,
   singer: Schema.String,
   song: SongJson,
-  queued_at: Schema.DateTimeUtcFromMillis
+  queued_at: Schema.DateTimeUtcFromMillis,
+  key_shift: KeyShift
 })
 const decodeEntryRow = Schema.decodeUnknownOption(EntryRow)
 
@@ -171,7 +187,8 @@ const SungRow = Schema.Struct({
   singer: Schema.String,
   song: SongJson,
   queued_at: Schema.DateTimeUtcFromMillis,
-  sung_at: Schema.DateTimeUtcFromMillis
+  sung_at: Schema.DateTimeUtcFromMillis,
+  key_shift: KeyShift
 })
 const decodeSungRow = Schema.decodeUnknownOption(SungRow)
 
@@ -193,11 +210,12 @@ const decodeRows = <A>(table: string, rows: ReadonlyArray<unknown>, decode: (row
 
 /** Keeps the queue, singers and sung songs in the `queue_*` tables (see db/migrations.ts). */
 export const sqliteStore = ({ connection: db, transaction }: Database["Service"]): QueueStore => {
-  const selectEntries = db.prepare("SELECT id, singer, song, queued_at FROM queue_entries ORDER BY position")
+  const selectEntries = db.prepare("SELECT id, singer, song, queued_at, key_shift FROM queue_entries ORDER BY position")
   const insertEntry = db.prepare(
-    `INSERT INTO queue_entries (id, position, singer, song, queued_at)
-     VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queue_entries), ?, ?, ?)`
+    `INSERT INTO queue_entries (id, position, singer, song, queued_at, key_shift)
+     VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM queue_entries), ?, ?, ?, ?)`
   )
+  const updateKey = db.prepare("UPDATE queue_entries SET key_shift = ? WHERE id = ?")
   const upsertSinger = db.prepare(
     `INSERT INTO queue_singers (name, first_queued_at, last_queued_at) VALUES (?, ?, ?)
      ON CONFLICT (name) DO UPDATE SET last_queued_at = excluded.last_queued_at`
@@ -207,25 +225,34 @@ export const sqliteStore = ({ connection: db, transaction }: Database["Service"]
   const parkEntry = db.prepare("UPDATE queue_entries SET position = ? WHERE id = ?")
   const unparkEntries = db.prepare("UPDATE queue_entries SET position = -position WHERE position < 0")
   const insertSung = db.prepare(
-    "INSERT INTO queue_sung (entry_id, singer, song, queued_at, sung_at) VALUES (?, ?, ?, ?, ?)"
+    "INSERT INTO queue_sung (entry_id, singer, song, queued_at, sung_at, key_shift) VALUES (?, ?, ?, ?, ?, ?)"
   )
   const selectSingers = db.prepare("SELECT name FROM queue_singers ORDER BY last_queued_at DESC, rowid DESC")
   const selectSung = db.prepare(
-    "SELECT entry_id, singer, song, queued_at, sung_at FROM queue_sung ORDER BY seq DESC LIMIT ?"
+    "SELECT entry_id, singer, song, queued_at, sung_at, key_shift FROM queue_sung ORDER BY seq DESC LIMIT ?"
   )
 
   return {
     load: Effect.sync(() => selectEntries.all()).pipe(
       Effect.flatMap((rows) => decodeRows("queue_entries", rows, decodeEntryRow)),
       Effect.map(
-        Arr.map((row) => new QueueEntry({ id: row.id, singer: row.singer, song: row.song, queuedAt: row.queued_at }))
+        Arr.map(
+          (row) =>
+            new QueueEntry({
+              id: row.id,
+              singer: row.singer,
+              song: row.song,
+              queuedAt: row.queued_at,
+              keyShift: row.key_shift
+            })
+        )
       )
     ),
     add: (entry) =>
       Effect.sync(() => {
         const queuedAt = DateTime.toEpochMillis(entry.queuedAt)
         transaction(() => {
-          insertEntry.run(entry.id, entry.singer, encodeSong(entry.song), queuedAt)
+          insertEntry.run(entry.id, entry.singer, encodeSong(entry.song), queuedAt, entry.keyShift)
           upsertSinger.run(entry.singer, queuedAt, queuedAt)
         })
       }),
@@ -238,7 +265,8 @@ export const sqliteStore = ({ connection: db, transaction }: Database["Service"]
             entry.singer,
             encodeSong(entry.song),
             DateTime.toEpochMillis(entry.queuedAt),
-            DateTime.toEpochMillis(sungAt)
+            DateTime.toEpochMillis(sungAt),
+            entry.keyShift
           )
         })
       }),
@@ -253,6 +281,10 @@ export const sqliteStore = ({ connection: db, transaction }: Database["Service"]
           unparkEntries.run()
         })
       }),
+    setKey: (id, keyShift) =>
+      Effect.sync(() => {
+        updateKey.run(keyShift, id)
+      }),
     singers: Effect.sync(() => selectSingers.all()).pipe(
       Effect.flatMap((rows) => decodeRows("queue_singers", rows, decodeSingerRow)),
       Effect.map(Arr.map((row) => row.name))
@@ -261,7 +293,13 @@ export const sqliteStore = ({ connection: db, transaction }: Database["Service"]
       Effect.flatMap((rows) => decodeRows("queue_sung", rows, decodeSungRow)),
       Effect.map(
         Arr.map((row) => ({
-          entry: new QueueEntry({ id: row.entry_id, singer: row.singer, song: row.song, queuedAt: row.queued_at }),
+          entry: new QueueEntry({
+            id: row.entry_id,
+            singer: row.singer,
+            song: row.song,
+            queuedAt: row.queued_at,
+            keyShift: row.key_shift
+          }),
           sungAt: row.sung_at
         }))
       )

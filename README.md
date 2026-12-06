@@ -151,6 +151,7 @@ commit. Bump them together.
 | POST   | `/queue/next`                        | Pop the next singer                                                      |
 | DELETE | `/queue/:id`                         | Remove a queue entry                                                     |
 | POST   | `/queue/:id/move`                    | Reorder: move an entry before another (`{ before }`, null = last)        |
+| PUT    | `/queue/:id/key`                     | Sing a queued song in another key (`{ keyShift }`, -6 to 6 semitones)    |
 | GET    | `/session`                           | Who's on stage: idle, count-in, singing or results                       |
 | POST   | `/session/pause`                     | Host: pause the song (`/session/resume` to go on)                        |
 | POST   | `/session/skip`                      | Host: end this turn and call the next singer                             |
@@ -163,6 +164,7 @@ commit. Bump them together.
 | GET    | `/karaoke/:videoId/instrumental.m4a` | A queued song without its vocals, with byte ranges (404 until ready)     |
 | GET    | `/karaoke/:videoId/vocals.m4a`       | The song's vocals alone, with byte ranges (404 until ready)              |
 | GET    | `/karaoke/:videoId/chart`            | The song's melody notes and word timing (`?keyShift=` −6..6 semitones)   |
+| GET    | `/karaoke/:videoId/keys/:n/*.m4a`    | The instrumental (or original) moved `n` semitones (404 until rendered)  |
 
 `/audio/:videoId` is a plain router route, not part of the `HttpApi` contract
 (so it isn't in `/openapi.json`): it streams raw bytes and answers 206/416 for
@@ -238,6 +240,7 @@ token server is unauthenticated, so keep it that way.
 | `KARAOKE_CACHE_MAX_BYTES` | 2 GiB                                   | Karaoke track cache size; least recently used go first, queued songs never                                                                         |
 | `KARAOKE_MIN_FREE_BYTES`  | 3 GiB                                   | Memory the box must have free (available plus half the free swap) before a separation starts                                                       |
 | `KARAOKE_THREADS`         | `4`                                     | CPU threads for the model when it runs on the CPU                                                                                                  |
+| `KARAOKE_KEYS_MAX_BYTES`  | 512 MiB                                 | Key change cache size (`<data>/karaoke/keys`); least recently used go first, keys the queue wants never                                            |
 | `LRCLIB_URL`              | `https://lrclib.net`                    | LRCLIB base URL for synced lyrics lookup                                                                                                           |
 
 Every song in the queue is downloaded ahead of its turn (two at a time,
@@ -290,6 +293,24 @@ of main memory.
    The server logs the device it picked (`Vocal separation runs on cuda:1
    (…)`) and the device that made each track. Set `KARAOKE_DEVICE=cpu` to
    keep the GPU free.
+
+### Key change
+
+A singer can move their song up to six semitones up or down, tempo
+unchanged (`keyShift` on a queue entry, set when queueing or with
+`PUT /queue/:id/key` until it's on stage). The server renders the backing
+track in that key with ffmpeg's `rubberband` filter, the instrumental once it
+is separated or the original song when it won't be, and keeps it in
+`<data>/karaoke/keys/<videoId>/<n>.<instrumental|original>.m4a`. Renders
+follow the queue, one at a time, taking turns with vocal separation; the
+entry's prep status reads `ChangingKey` meanwhile (about 15 seconds for a
+four-minute song), and its turn waits for it. Melody charts and scoring
+must be moved by the same `keyShift`.
+
+It needs an ffmpeg built with librubberband (Debian's and Ubuntu's are;
+`ffmpeg -filters | grep rubberband`). Without it the server logs a warning,
+asking for another key answers 409 `KeyChangeUnavailable`, and songs play in
+their own key.
 
 ## Contributing
 

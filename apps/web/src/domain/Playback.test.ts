@@ -7,13 +7,28 @@ const videoId = SongId.make("FTQbiNvZqaY")
 describe("trackUrls", () => {
   it("tries the backing track first, then the original song", () => {
     assert.deepStrictEqual(trackUrls(videoId), [
-      { source: "instrumental", url: "/karaoke/FTQbiNvZqaY/instrumental.m4a" },
-      { source: "original", url: "/audio/FTQbiNvZqaY" }
+      { source: "instrumental", keyShift: 0, url: "/karaoke/FTQbiNvZqaY/instrumental.m4a" },
+      { source: "original", keyShift: 0, url: "/audio/FTQbiNvZqaY" }
     ])
   })
 
   it("plays only the original when asked", () => {
-    assert.deepStrictEqual(trackUrls(videoId, "original"), [{ source: "original", url: "/audio/FTQbiNvZqaY" }])
+    assert.deepStrictEqual(trackUrls(videoId, "original"), [
+      { source: "original", keyShift: 0, url: "/audio/FTQbiNvZqaY" }
+    ])
+  })
+
+  it("tries the asked-for key first, then the song's own key", () => {
+    assert.deepStrictEqual(trackUrls(videoId, "instrumental", -3), [
+      { source: "instrumental", keyShift: -3, url: "/karaoke/FTQbiNvZqaY/keys/-3/instrumental.m4a" },
+      { source: "original", keyShift: -3, url: "/karaoke/FTQbiNvZqaY/keys/-3/original.m4a" },
+      { source: "instrumental", keyShift: 0, url: "/karaoke/FTQbiNvZqaY/instrumental.m4a" },
+      { source: "original", keyShift: 0, url: "/audio/FTQbiNvZqaY" }
+    ])
+    assert.deepStrictEqual(
+      trackUrls(videoId, "original", 2).map((url) => url.url),
+      ["/karaoke/FTQbiNvZqaY/keys/2/original.m4a", "/audio/FTQbiNvZqaY"]
+    )
   })
 
   it("asks for the loudness next to the audio", () => {
