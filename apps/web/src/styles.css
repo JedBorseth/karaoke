@@ -24,3 +24,21 @@ body {
   -webkit-background-clip: text;
   color: transparent;
 }
+
+/*
+ * Live microphone level meter. AnimateMicMeter writes --level and --peak (0% to
+ * 100%) on each animation frame so 60fps metering bypasses view renders.
+ */
+.mic-meter-fill {
+  width: var(--level, 0%);
+  background-image: linear-gradient(90deg, #22c55e 0%, #eab308 75%, #ef4444 96%);
+  transition: width 32ms linear;
+}
+
+.mic-meter-fill[data-clipping="true"] {
+  background-image: linear-gradient(90deg, #ef4444 0%, #ef4444 100%);
+}
+
+.mic-meter-peak {
+  left: clamp(0%, var(--peak, 0%), 99%);
+}

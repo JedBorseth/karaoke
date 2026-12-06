@@ -1,20 +1,24 @@
 import { Component, Head, Router, UiSchema } from "@effect/ui"
 import { Html, HtmlHead } from "@effect/ui/html"
 import { Effect, Schema } from "effect"
+import { MicSettings, storedMicSettings } from "./audio/MicSettings.ts"
 import { joinUrl } from "./domain/JoinUrl.ts"
 import { PhonePage } from "./phone/PhonePage.ts"
 import { storedSingerName } from "./phone/SingerName.ts"
 import { AppRoute } from "./routes.ts"
 
-// The TV view is its own chunk: phones never download it.
+// TV views are their own lazy chunks: phones never download Web Audio or TV code.
 const TvShell = Component.lazy("TvShell", () => import("./tv/TvShell.ts").then((module) => module.TvShell))
+const MicPage = Component.lazy("MicPage", () => import("./tv/MicPage.ts").then((module) => module.MicPage))
 
 export const AppProps = Schema.Struct({
   route: AppRoute,
   /** The page's origin, which the TV's QR code points phones at by default. */
   origin: Schema.String,
   /** The singer name remembered on this device. */
-  singer: Schema.String
+  singer: Schema.String,
+  /** The TV mic routing/mixer settings remembered on this device. */
+  micSettings: MicSettings
 })
 export type AppProps = typeof AppProps.Type
 
@@ -23,7 +27,8 @@ export const appProps = (origin: string) =>
   Effect.gen(function* () {
     const route = yield* Router.currentRoute(AppRoute)
     const singer = yield* storedSingerName
-    return { route, origin, singer }
+    const micSettings = yield* storedMicSettings
+    return { route, origin, singer, micSettings }
   })
 
 export const AppMessage = UiSchema.TaggedEnum({
@@ -54,6 +59,14 @@ export const App = Html.component({
             h.p
               .class("p-12 text-5xl text-white/60")
               .children(result._tag === "Failure" ? "Couldn't load the stage. Reload the page." : "Loading the stage…")
+        }),
+      TvMics: () =>
+        MicPage(h, {
+          props: { initialSettings: h.props.micSettings },
+          fallback: (result) =>
+            h.p
+              .class("p-12 text-3xl text-white/60")
+              .children(result._tag === "Failure" ? "Couldn't load mic setup. Reload the page." : "Loading mic setup…")
         }),
       NotFound: () =>
         h.main
