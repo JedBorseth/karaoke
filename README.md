@@ -142,10 +142,14 @@ apps/server/      @karaoke/server: Effect services (Catalog, Queue, Session), HT
                   track, words timed to them; charts.ts: kept as chart.json);
                   lyrics alignment (letters.ts: what wav2vec 2.0 hears in the
                   vocals; align.ts: CTC forced alignment of LRCLIB's lines)
+  src/show/       Each song's show: stems and beats in a child process
+                  (runner.ts, beats.ts), their energy and hits (features.ts),
+                  sections and moments (sections.ts), GET /karaoke/:videoId/show
 apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
                   src/phone/ phone remote, src/tv/ TV view and /tv/mics setup
-                  (each its own lazy chunk), src/tv/visuals/ the TV's cover-colored
-                  WebGL 2 backdrop (press V on the TV to turn it off),
+                  (each its own lazy chunk), src/tv/visuals/ the TV's WebGL 2
+                  light show (press V on the TV to turn it off), cued by
+                  src/tv/show/ (the song's show read against its clock),
                   src/audio/ MicInput Web Audio DSP chain, AudioWorklets, and
                   loopback latency estimator,
                   src/tv/audio/ the TV's AudioEngine (Web Audio playback, the
@@ -167,38 +171,39 @@ commit. Bump them together.
 
 ## Endpoints
 
-| Method | Path                                 | Description                                                              |
-| ------ | ------------------------------------ | ------------------------------------------------------------------------ |
-| GET    | `/health`                            | Health check                                                             |
-| GET    | `/songs`                             | Search catalog songs (`?search=`)                                        |
-| GET    | `/songs/suggestions`                 | Type-ahead search suggestions (`?q=`)                                    |
-| GET    | `/songs/:id`                         | Get a song by YouTube video ID                                           |
-| GET    | `/queue`                             | Current singer queue                                                     |
-| GET    | `/queue/events`                      | Queue and session as server-sent events (on connect and on every change) |
-| POST   | `/queue`                             | Queue a singer + song                                                    |
-| POST   | `/queue/next`                        | Pop the next singer                                                      |
-| DELETE | `/queue/:id`                         | Remove a queue entry                                                     |
-| POST   | `/queue/:id/move`                    | Reorder: move an entry before another (`{ before }`, null = last)        |
-| PUT    | `/queue/:id/key`                     | Sing a queued song in another key (`{ keyShift }`, -6 to 6 semitones)    |
-| GET    | `/session`                           | Who's on stage: idle, count-in, singing or results                       |
-| POST   | `/session/pause`                     | Host: pause the song (`/session/resume` to go on)                        |
-| POST   | `/session/skip`                      | Host: end this turn and call the next singer                             |
-| POST   | `/session/restart`                   | Host: count the singer in again from the top                             |
-| POST   | `/session/player`                    | TV: report the song started, its position, ended or failed               |
-| POST   | `/scores`                            | TV: keep a take's score, once, while its results are on stage            |
-| GET    | `/scores`                            | High scores and recent takes (`?videoId=` for one song)                  |
-| GET    | `/scores/events`                     | High scores as server-sent events (on connect and on every new score)    |
-| GET    | `/lyrics`                            | Synced lyrics (`?title=&artist=&durationSeconds=`)                       |
-| GET    | `/lyrics/:videoId`                   | Synced lyrics for a catalog song by YouTube video ID                     |
-| GET    | `/audio/:videoId`                    | A song's audio (AAC in MP4), with byte ranges                            |
-| GET    | `/audio/:videoId/loudness`           | A song's EBU R128 loudness and playback gain (`Loudness`)                |
-| GET    | `/karaoke/:videoId/instrumental.m4a` | A queued song without its vocals, with byte ranges (404 until ready)     |
-| GET    | `/karaoke/:videoId/vocals.m4a`       | The song's vocals alone, with byte ranges (404 until ready)              |
-| GET    | `/karaoke/:videoId/chart`            | The song's melody notes and word timing (`?keyShift=` −6..6 semitones)   |
-| GET    | `/karaoke/:videoId/keys/:n/*.m4a`    | The instrumental (or original) moved `n` semitones (404 until rendered)  |
-| GET    | `/party`                             | The party code and join URL for the TV's QR code (`code` null when off)  |
-| GET    | `/join`                              | Party code form; `?code=` checks it and sets the session cookie          |
-| POST   | `/join`                              | Check the form's party code (`code`, `next`) and set the session cookie  |
+| Method | Path                                 | Description                                                                        |
+| ------ | ------------------------------------ | ---------------------------------------------------------------------------------- |
+| GET    | `/health`                            | Health check                                                                       |
+| GET    | `/songs`                             | Search catalog songs (`?search=`)                                                  |
+| GET    | `/songs/suggestions`                 | Type-ahead search suggestions (`?q=`)                                              |
+| GET    | `/songs/:id`                         | Get a song by YouTube video ID                                                     |
+| GET    | `/queue`                             | Current singer queue                                                               |
+| GET    | `/queue/events`                      | Queue and session as server-sent events (on connect and on every change)           |
+| POST   | `/queue`                             | Queue a singer + song                                                              |
+| POST   | `/queue/next`                        | Pop the next singer                                                                |
+| DELETE | `/queue/:id`                         | Remove a queue entry                                                               |
+| POST   | `/queue/:id/move`                    | Reorder: move an entry before another (`{ before }`, null = last)                  |
+| PUT    | `/queue/:id/key`                     | Sing a queued song in another key (`{ keyShift }`, -6 to 6 semitones)              |
+| GET    | `/session`                           | Who's on stage: idle, count-in, singing or results                                 |
+| POST   | `/session/pause`                     | Host: pause the song (`/session/resume` to go on)                                  |
+| POST   | `/session/skip`                      | Host: end this turn and call the next singer                                       |
+| POST   | `/session/restart`                   | Host: count the singer in again from the top                                       |
+| POST   | `/session/player`                    | TV: report the song started, its position, ended or failed                         |
+| POST   | `/scores`                            | TV: keep a take's score, once, while its results are on stage                      |
+| GET    | `/scores`                            | High scores and recent takes (`?videoId=` for one song)                            |
+| GET    | `/scores/events`                     | High scores as server-sent events (on connect and on every new score)              |
+| GET    | `/lyrics`                            | Synced lyrics (`?title=&artist=&durationSeconds=`)                                 |
+| GET    | `/lyrics/:videoId`                   | Synced lyrics for a catalog song by YouTube video ID                               |
+| GET    | `/audio/:videoId`                    | A song's audio (AAC in MP4), with byte ranges                                      |
+| GET    | `/audio/:videoId/loudness`           | A song's EBU R128 loudness and playback gain (`Loudness`)                          |
+| GET    | `/karaoke/:videoId/instrumental.m4a` | A queued song without its vocals, with byte ranges (404 until ready)               |
+| GET    | `/karaoke/:videoId/vocals.m4a`       | The song's vocals alone, with byte ranges (404 until ready)                        |
+| GET    | `/karaoke/:videoId/chart`            | The song's melody notes and word timing (`?keyShift=` −6..6 semitones)             |
+| GET    | `/karaoke/:videoId/show`             | What the TV's visuals are cued from: beats, stems, sections (404 until worked out) |
+| GET    | `/karaoke/:videoId/keys/:n/*.m4a`    | The instrumental (or original) moved `n` semitones (404 until rendered)            |
+| GET    | `/party`                             | The party code and join URL for the TV's QR code (`code` null when off)            |
+| GET    | `/join`                              | Party code form; `?code=` checks it and sets the session cookie                    |
+| POST   | `/join`                              | Check the form's party code (`code`, `next`) and set the session cookie            |
 
 `/audio/:videoId` is a plain router route, not part of the `HttpApi` contract
 (so it isn't in `/openapi.json`): it streams raw bytes and answers 206/416 for
@@ -274,6 +279,8 @@ token server is unauthenticated, so keep it that way.
 | `AUDIO_CACHE_MAX_BYTES`    | unlimited                                       | Audio cache size cap; unset, every downloaded song is kept for good. Set, least recently used songs go first, queued songs never                   |
 | `KARAOKE_MODEL_PATH`       | `<data>/models/htdemucs-ft-vocals.onnx`         | The vocal separation model ([Vocal separation](#vocal-separation))                                                                                 |
 | `KARAOKE_ALIGN_MODEL_PATH` | `<data>/models/wav2vec2-base-960h-letters.onnx` | The lyrics alignment model ([Lyrics alignment](#lyrics-alignment))                                                                                 |
+| `KARAOKE_STEMS_MODEL_PATH` | `<data>/models/htdemucs-stems.onnx`             | HT-Demucs with all four stems, for the TV's shows ([Song shows](#song-shows))                                                                      |
+| `KARAOKE_BEATS_MODEL_PATH` | `<data>/models/beat-this-final0.onnx`           | The beat tracker, for the TV's shows ([Song shows](#song-shows))                                                                                   |
 | `KARAOKE_DEVICE`           | `auto`                                          | Where separation runs: `auto` (the GPU with the most memory, if 4 GB or more), `cpu`, `cuda` or `cuda:<n>` (as `nvidia-smi` numbers them)          |
 | `KARAOKE_CUDA_DIR`         | unset                                           | CUDA libraries from `scripts/install-karaoke-cuda.sh`; unset, the system's are used                                                                |
 | `KARAOKE_CACHE_MAX_BYTES`  | unlimited                                       | Karaoke track cache size cap; unset, every made track is kept for good. Set, least recently used go first, queued songs never                      |
@@ -371,6 +378,51 @@ alone, and charts as before. Tracks made before it (track version 1) are
 separated again the next time their song is queued, so they get letters too.
 English letters only: words without any (`12:30`, other scripts) take their
 time from the words around them, and a line with none keeps the old timing.
+
+### Song shows
+
+Behind the lyrics the TV plays a light show made for each song. Once a
+song's backing track is made, the server works out its show (one song at a
+time, after the queue's separations, at the lowest CPU priority, on the GPU
+when there is one; about a minute a song on a GTX 1060-class card) and
+keeps it as `<data>/karaoke/<videoId>/show.json`:
+
+- **Stems**: HT-Demucs splits the song into drums, bass, other and vocals.
+  Their energy is kept 50 times a second, with the drums' low, middle and
+  high bands (kick, snare, hats), their hits, the mix's brightness, and the
+  harmony (chroma, 10 times a second).
+- **Beats**: Beat This! (CPJKU's beat tracker, MIT) finds every beat and
+  downbeat.
+- **Sections and moments**: the bars are grouped into intro, verse, build,
+  chorus, bridge, break, instrumental and outro, from how the song changes
+  and from its lyrics. The chorus is the repeated lines that sing the song's
+  title, else the loudest repeated lines. Drops are kept where a chorus
+  lands, the finale at the last chorus, and stops where the band cuts out.
+
+`GET /karaoke/:videoId/show` answers it with the sections worked out
+afresh from the chart's lyrics (404 `ShowNotReady` until then). The TV
+reads it against its audio clock, so seeking and pausing just work. The
+scenes follow the song: calm ones through the intro and verses, stars
+rushing in through each build, a hero scene (a neon tunnel, lasers, or a
+grid under a striped sun) for the choruses and another for the last, the
+cover as a kaleidoscope while the band plays alone. A chorus that drops
+cuts in on its downbeat with a flash, a shockwave and sparks. Kicks punch
+the picture, snares light it, the bass moves it, and the lyrics panel glows
+with the singer. Flashes come at most three a second and never full white,
+the lyrics panel's patch is kept darker and flash-free, and a TV set to
+reduce motion gets no flashes, shockwaves or sparks. It is drawn in WebGL 2
+with trails, bloom and tone mapping, at up to 1920 × 1080 and 60 frames a
+second, smaller when the GPU can't keep up. Until a song's show is there
+(or without the models), the visuals follow the backing track's live
+spectrum.
+
+```sh
+KARAOKE_EXPORT_WORK_DIR=/path/to/scratch KARAOKE_MODEL_DIR=<data>/models \
+  scripts/export-show-models.sh   # 174 MB + 85 MB, once
+```
+
+Without the models the server logs so once and the TV's visuals follow the
+music live.
 
 ### Key change
 

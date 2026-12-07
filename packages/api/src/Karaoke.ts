@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
+import { Show, ShowNotReady } from "./Show.ts"
 import { SongId } from "./Song.ts"
 
 /*
@@ -168,6 +169,15 @@ export class KaraokeApi extends HttpApiGroup.make("karaoke")
     }).annotate(
       OpenApi.Description,
       "The song's melody and word timing, its notes moved by `keyShift` semitones (default 0). 404 until its prep status is Ready."
+    ),
+    HttpApiEndpoint.get("show", "/:videoId/show", {
+      params: { videoId: SongId },
+      success: Show,
+      error: ShowNotReady
+    }).annotate(
+      OpenApi.Description,
+      "What the TV's visuals are cued from: the song's beats, drum hits, each stem's energy, its harmony, " +
+        "sections and big moments. Worked out after its backing track is made; 404 until then."
     ),
     shiftedEndpoint(
       "shiftedInstrumental",

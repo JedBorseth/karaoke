@@ -1,7 +1,7 @@
 import { ChartLine, ChartNote, type LyricLine, SongId } from "@karaoke/api"
 import { Context, Effect, Layer, Option, Result, Schema } from "effect"
 import { Catalog } from "../catalog/index.ts"
-import { MATCHER_VERSION, queryOf } from "../lyrics/lrclib.ts"
+import { MATCHER_VERSION, plainTitle, queryOf } from "../lyrics/lrclib.ts"
 import { TimedLyrics } from "../lyrics/service.ts"
 import type { KaraokeCache } from "./cache.ts"
 import { chartOf, type SongChart } from "./chart.ts"
@@ -35,6 +35,8 @@ export class ChartLyrics extends Context.Service<
   {
     /** A song's timed lyric lines; none when it has none. Failing means they couldn't be looked up just now. */
     readonly lines: (videoId: string) => Effect.Effect<Option.Option<ReadonlyArray<LyricLine>>, string>
+    /** A song's title as it is sung, without its video's labels ("Mr. Brightside", not "… (Official Video)"). */
+    readonly title: (videoId: string) => Effect.Effect<Option.Option<string>>
   }
 >()("karaoke/ChartLyrics") {
   /** The lines `GET /lyrics/:videoId` answers: the catalog's song, looked up on LRCLIB. Needs `Catalog` and `TimedLyrics`. */
@@ -56,13 +58,22 @@ export class ChartLyrics extends Context.Service<
               LyricsNotFound: () => Effect.succeedNone
             }),
             Effect.mapError((error) => `${error._tag}: ${error.message}`)
-          )
+          ),
+        title: (videoId) =>
+          isSongId(videoId)
+            ? catalog.getById(videoId).pipe(
+                Effect.map((song) => Option.some(plainTitle(song.title, song.artists[0]?.name))),
+                Effect.orElseSucceed(() => Option.none<string>())
+              )
+            : Effect.succeedNone
       })
     })
   )
 
   /** No lyrics for any song: charts of notes alone. */
-  static readonly layerNone = Layer.succeed(ChartLyrics)(ChartLyrics.of({ lines: () => Effect.succeedNone }))
+  static readonly layerNone = Layer.succeed(ChartLyrics)(
+    ChartLyrics.of({ lines: () => Effect.succeedNone, title: () => Effect.succeedNone })
+  )
 }
 
 const StoredChart = Schema.Struct({

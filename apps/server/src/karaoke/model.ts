@@ -27,6 +27,23 @@ export const ALIGN_MODEL = {
   bytes: 377_826_537
 } as const
 
+/**
+ * The show's models (`scripts/export-show-models.sh`), both optional:
+ * without them songs have no show, and the TV's visuals follow the sound
+ * as it plays. HT-Demucs (Meta's Demucs v4, MIT) with all four of its
+ * sources, for each stem's energy and the drums' hits, and Beat This!
+ * (CPJKU, MIT), for the beats and downbeats.
+ */
+export const STEMS_MODEL = {
+  fileName: "htdemucs-stems.onnx",
+  bytes: 174_265_098
+} as const
+
+export const BEATS_MODEL = {
+  fileName: "beat-this-final0.onnx",
+  bytes: 85_176_867
+} as const
+
 export class ModelMissing extends Schema.TaggedError<ModelMissing>()("ModelMissing", {
   message: Schema.String
 }) {}
@@ -46,6 +63,17 @@ const ALIGNMENT: ModelSpec = {
   name: "lyrics alignment model",
   bytes: ALIGN_MODEL.bytes,
   script: "scripts/export-align-model.sh"
+}
+
+const STEMS: ModelSpec = {
+  name: "show's stems model",
+  bytes: STEMS_MODEL.bytes,
+  script: "scripts/export-show-models.sh"
+}
+const BEATS: ModelSpec = {
+  name: "show's beat model",
+  bytes: BEATS_MODEL.bytes,
+  script: "scripts/export-show-models.sh"
 }
 
 const checkFile = (fs: FileSystem.FileSystem, path: string, spec: ModelSpec): Effect.Effect<string, ModelMissing> =>
@@ -69,3 +97,10 @@ export const checkModel = (fs: FileSystem.FileSystem, path: string): Effect.Effe
 /** The alignment model at `path`, when it is there and the right size. */
 export const checkAlignModel = (fs: FileSystem.FileSystem, path: string): Effect.Effect<string, ModelMissing> =>
   checkFile(fs, path, ALIGNMENT)
+
+/** The show's two models at these paths, when both are there and the right size. */
+export const checkShowModels = (
+  fs: FileSystem.FileSystem,
+  paths: { readonly stems: string; readonly beats: string }
+): Effect.Effect<{ readonly stems: string; readonly beats: string }, ModelMissing> =>
+  Effect.all({ stems: checkFile(fs, paths.stems, STEMS), beats: checkFile(fs, paths.beats, BEATS) })

@@ -1,13 +1,15 @@
 import { Command, Component, UiSchema } from "@effect/ui"
 import { Html, HtmlSubscription } from "@effect/ui/html"
+import { SongId } from "@karaoke/api"
 import { Effect, Schema } from "effect"
 import { KeyValueStore } from "effect/persistence"
 import { PaintVisuals } from "./PaintVisuals.ts"
 
 /*
- * The cover-colored visuals behind the TV's stage, and the host's switch
- * for them: the "V" key, or the button in the corner. The TV remembers the
- * choice in localStorage (the entry module provides `KeyValueStore`).
+ * The visuals behind the TV's stage, cued by the song's show
+ * (`PaintVisuals`), and the host's switch for them: the "V" key, or the
+ * button in the corner. The TV remembers the choice in localStorage (the
+ * entry module provides `KeyValueStore`).
  */
 
 export const visualsKey = "karaoke.tv.visuals"
@@ -52,8 +54,10 @@ export const TvVisualsNoDeps = Html.component({
   props: Schema.Struct({
     /** The current song's artwork URL; null for the stage's own colors. */
     cover: Schema.NullOr(Schema.String),
-    /** Names the current song, so each song gets its own scene. */
-    seed: Schema.String
+    /** Names the current performance, so each gets its own scenes. */
+    seed: Schema.String,
+    /** The song on stage, whose show cues the visuals; null for none. */
+    videoId: Schema.NullOr(SongId)
   }),
   // `enabled` is null until the stored setting is read, so a TV that turned
   // them off never flashes them on.
@@ -81,8 +85,8 @@ export const TvVisualsNoDeps = Html.component({
       enabled === true &&
         h.div
           .attrs({ "aria-hidden": "true", "data-visuals": "" })
-          .class("pointer-events-none fixed inset-0 -z-10 opacity-80")
-          .onMount(PaintVisuals({ cover: h.props.cover, seed: h.props.seed })),
+          .class("pointer-events-none fixed inset-0 -z-10")
+          .onMount(PaintVisuals({ cover: h.props.cover, seed: h.props.seed, videoId: h.props.videoId })),
       enabled !== null &&
         h.button
           .attrs({

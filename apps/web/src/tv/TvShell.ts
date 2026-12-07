@@ -28,8 +28,10 @@ import { FollowSongClock } from "./FollowSongClock.ts"
 import { cueDeps, cueFromDeps, cueOf, StageDirector, trackIdOf } from "./StagePlayback.ts"
 import { LiveScoring } from "./scoring/LiveScoring.ts"
 import { OpenScoringMics, RecordTakeScores, TvScoring } from "./scoring/TvScoring.ts"
+import { SongShows } from "./show/SongShows.ts"
 import { TvJoin } from "./TvJoin.ts"
 import { TvMicPanel } from "./TvMicPanel.ts"
+import { PROTECT_ATTRIBUTE } from "./visuals/PaintVisuals.ts"
 import { TvVisuals } from "./visuals/TvVisuals.ts"
 
 /** How many singers in line fit in the side column under the join code. */
@@ -286,7 +288,7 @@ const LyricsPanel = (
   const lines = entry === undefined ? [] : lyricLinesOf(entry, lyrics, chart)
   const note = entry === undefined ? undefined : playbackNote(status, entry, countingIn)
   return h.section
-    .attr("aria-label", "Lyrics")
+    .attrs({ "aria-label": "Lyrics", [PROTECT_ATTRIBUTE]: "" })
     .class("lyrics-panel flex flex-1 flex-col gap-6 rounded-3xl bg-panel/80 px-12 py-8")
     .onMount(FollowSongClock({ videoId: entry?.song.videoId ?? null, lines }))
     .children(
@@ -319,10 +321,14 @@ const LyricsPanel = (
     )
 }
 
-/** The current song's cover colors behind everything (visuals/). */
+/** The song's show behind everything, in its cover's colors (visuals/). */
 const Visuals = (h: H, current: QueueEntry | undefined) =>
   TvVisuals(h, {
-    props: { cover: current?.song.artworkUrl ?? null, seed: current === undefined ? "stage" : current.id }
+    props: {
+      cover: current?.song.artworkUrl ?? null,
+      seed: current === undefined ? "stage" : current.id,
+      videoId: current?.song.videoId ?? null
+    }
   })
 
 /**
@@ -500,6 +506,7 @@ export const TvShell = TvShellNoDeps.pipe(
       OpenScoringMics.layer,
       RecordTakeScores.layer
     ).pipe(
+      Layer.provideMerge(SongShows.layer),
       Layer.provide(KaraokeApi.layerHttp),
       // One AudioEngine for playback status, the stage's director, live mics and scoring.
       Layer.provideMerge(tvAudioLayer)

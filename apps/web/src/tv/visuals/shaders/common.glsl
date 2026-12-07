@@ -5,9 +5,13 @@
 // the scene itself. GLSL ES 3.00 (WebGL 2).
 //
 // The music app's TV feeds its scenes dozens of values from its own music
-// analysis; this is the part of that contract the karaoke TV's scenes use.
-// Until the TV listens to the backing track, `engine.ts` drives the music
-// values with a slow, calm wander.
+// analysis; this is the part of that contract the karaoke TV's scenes use,
+// and what the karaoke TV's shows add to it. `engine.ts` sets them from
+// the song's show (`show/choreography.ts`), or with a slow, calm wander
+// when there is none.
+//
+// Scenes may light a pixel brighter than 1: the engine draws them into a
+// floating-point picture, blooms what is brightest, and tone maps it.
 //
 // Every uniform is highp: clocks like `uDrive` grow all evening, and in
 // mediump a clock at 1000 seconds only counts half seconds. Anything that
@@ -42,7 +46,24 @@ uniform vec3 uColorC;
 // The cover's second color, at full strength (palette.ts).
 uniform vec3 uColorD;
 
-uniform sampler2D uSpectrum; // live bands, low to high, across x
+// The kick and the snare, each 1 on a hit (as hard as it was) and falling away.
+uniform float uKick;
+uniform float uSnare;
+// The climb into a drop (0 rising to 1 on its downbeat), and its blow-out
+// after (1 on the downbeat, dying away).
+uniform float uTension;
+uniform float uImpact;
+// How far into the beat and the bar, each 0 to 1.
+uniform float uBeat;
+uniform float uBar;
+// The harmony's color: its hue round the circle of fifths, faint when the
+// harmony is unclear.
+uniform vec3 uKeyColor;
+// The song's cover, when `uHasCover` is 1.
+uniform sampler2D uCover;
+uniform float uHasCover;
+
+uniform sampler2D uSpectrum; // bands, low to high, across x
 // Fractal noise, worked out ahead (`noise.ts`): r is the value, g and b its
 // slope across and up, a a second value. It repeats every 8 units; see `fbm`.
 uniform sampler2D uFbm;

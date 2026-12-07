@@ -2,13 +2,15 @@ import { Component } from "@effect/ui"
 import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing"
 import { Locator } from "@effect/ui/testing"
 import { assert, describe, it } from "@effect/vitest"
+import { SongId } from "@karaoke/api"
 import { Effect, Layer } from "effect"
 import { KeyValueStore } from "effect/persistence"
 import { PaintVisuals } from "./PaintVisuals.ts"
 import { LoadVisualsSetting, SaveVisualsSetting, TvVisualsMessage, TvVisualsNoDeps, visualsKey } from "./TvVisuals.ts"
 
 const cover = "https://lh3.googleusercontent.com/cover=w544-h544"
-const props = { cover, seed: "e1" }
+const videoId = SongId.make("dQw4w9WgXcQ")
+const props = { cover, seed: "e1", videoId }
 const visuals = Locator.attr("data-visuals")
 const toggle = HtmlLocator.role("button", { name: "Visuals (V)" })
 
@@ -20,7 +22,7 @@ describe("TvVisuals", () => {
         .expect(visuals)
         .toBeAbsent()
         .resolve(LoadVisualsSetting, TvVisualsMessage.CompletedLoadVisualsSetting({ enabled: true }))
-        .expectMount(PaintVisuals({ cover, seed: "e1" }))
+        .expectMount(PaintVisuals({ cover, seed: "e1", videoId }))
         .expect(toggle)
         .toHaveAttributes({ "aria-pressed": "true" })
     })
@@ -30,7 +32,7 @@ describe("TvVisuals", () => {
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(TvVisualsNoDeps, props)
       s.resolve(LoadVisualsSetting, TvVisualsMessage.CompletedLoadVisualsSetting({ enabled: true }))
-        .expectMount(PaintVisuals({ cover, seed: "e1" }))
+        .expectMount(PaintVisuals({ cover, seed: "e1", videoId }))
         .fireDocument("keydown", { key: "v" })
         .expectExact(SaveVisualsSetting)
       assert.deepStrictEqual(s.pending[0]?.command.args, { enabled: false })
@@ -44,14 +46,14 @@ describe("TvVisuals", () => {
 
   it.effect("stays off on a TV that turned them off, until the button turns them on", () =>
     Effect.gen(function* () {
-      const s = yield* HtmlScene.make(TvVisualsNoDeps, { cover: null, seed: "stage" })
+      const s = yield* HtmlScene.make(TvVisualsNoDeps, { cover: null, seed: "stage", videoId: null })
       s.resolve(LoadVisualsSetting, TvVisualsMessage.CompletedLoadVisualsSetting({ enabled: false }))
         .expect(visuals)
         .toBeAbsent()
         .click(toggle)
         .expectExact(SaveVisualsSetting)
         .resolve(SaveVisualsSetting, Component.noop)
-        .expectMount(PaintVisuals({ cover: null, seed: "stage" }))
+        .expectMount(PaintVisuals({ cover: null, seed: "stage", videoId: null }))
     })
   )
 })

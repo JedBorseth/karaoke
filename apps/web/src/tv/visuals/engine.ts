@@ -1,48 +1,94 @@
 // Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
 
-import { calmMusic, FBM_SIDE, fbmPixels, SPECTRUM_BANDS, writeCalmSpectrum } from "./noise.ts"
-import { type CoverColors, type CoverPalette, DEFAULT_PALETTE, type Rgb, toHex } from "./palette.ts"
-import { easeColor, renderSize, type SceneName, sceneFor, seedValue } from "./scenes.ts"
+import { BURST_SECONDS, type Frame, MAX_BURSTS, quietFrame } from "../show/choreography.ts"
+import { LETTERBOXED_HOST } from "./coverPixels.ts"
+import { calmMusic, FBM_SIDE, fbmPixels, SPECTRUM_BANDS } from "./noise.ts"
+import { type CoverColors, type CoverPalette, DEFAULT_PALETTE, fromHsv, type Rgb, toHex } from "./palette.ts"
+import { easeColor, medianOf, nextScale, renderSize, type SceneName, sceneFor, seedValue } from "./scenes.ts"
 import aurora from "./shaders/aurora.glsl?raw"
 import common from "./shaders/common.glsl?raw"
 import fragment from "./shaders/fragment.glsl?raw"
 import fullscreen from "./shaders/fullscreen.vert?raw"
+import grid from "./shaders/grid.glsl?raw"
 import helpers from "./shaders/helpers.glsl?raw"
+import kaleido from "./shaders/kaleido.glsl?raw"
+import lasers from "./shaders/lasers.glsl?raw"
+import liquid from "./shaders/liquid.glsl?raw"
+import composite from "./shaders/post/composite.frag?raw"
+import down from "./shaders/post/down.frag?raw"
+import feedback from "./shaders/post/feedback.frag?raw"
+import particlesFragment from "./shaders/post/particles.frag?raw"
+import particlesVertex from "./shaders/post/particles.vert?raw"
+import up from "./shaders/post/up.frag?raw"
 import silk from "./shaders/silk.glsl?raw"
+import tunnel from "./shaders/tunnel.glsl?raw"
+import warp from "./shaders/warp.glsl?raw"
 
 /*
- * The TV's visuals: one of the music app's calm WebGL 2 scenes, lit in the
- * cover's colors, drawn into a canvas that fills `host`. Browser-only, and
- * the only module that touches WebGL. Kept cheap for an unknown (maybe
- * integrated) GPU:
+ * The TV's visuals: WebGL 2 scenes lit in the cover's colors and cued by
+ * the song (`show/choreography.ts`), drawn into a canvas that fills
+ * `host`. Browser-only, and the only module that touches WebGL. Made for a
+ * real GPU, and drawn smaller when the GPU can't keep up. Each frame:
  *
- * - drawn at most `MAX_RENDER_PIXELS` and stretched to the screen, whatever
- *   its size or pixel ratio;
- * - at most `FPS` frames a second;
- * - nothing drawn while the page is hidden;
- * - one scene compiled at a time, one pass a frame.
+ * 1. the scene (and, while one fades in, the one before it) into a
+ *    floating-point picture, which may run brighter than white;
+ * 2. a drop's sparks, added on top;
+ * 3. trails: the last finished picture, zoomed, turned and dimmed, under
+ *    the new one;
+ * 4. bloom: the brightest parts blurred wide, five sizes down and back up;
+ * 5. the screen: shockwave, color fringes, flash, tone mapping, vignette,
+ *    grain, and a darker, flash-free patch behind the lyrics.
  *
- * Without WebGL 2 (or when its context is lost) the host shows a plain
- * gradient in the cover's colors instead.
+ * Up to 60 frames a second (a GTX 1060 keeps 60 at 1920 × 1080 in every
+ * scene), nothing while the page is hidden. With `prefers-reduced-motion`
+ * there are no flashes, shockwaves or sparks. Without
+ * WebGL 2 (or when its context is lost) the host shows a plain gradient
+ * in the cover's colors instead.
  */
 
-const FPS = 30
-/** How long the picture fades out and in when a song brings another scene. */
+/** How long the picture fades out and in when another song comes on. */
 const FADE_MS = 700
+const PARTICLES_PER_BURST = 700
+const BLOOM_LEVELS = 5
 
-const SCENE_SOURCES: Readonly<Record<SceneName, string>> = { silk, aurora }
+const SCENE_SOURCES: Readonly<Record<SceneName, string>> = {
+  silk,
+  aurora,
+  liquid,
+  tunnel,
+  lasers,
+  grid,
+  warp,
+  kaleido
+}
 
-/** What to show: a cover's palette, and a seed (the song) that picks the scene and its variation. */
+/** What to show: a cover's palette, its artwork, and a seed (the song) for the scene and its variation. */
 export interface Look {
   readonly palette: CoverPalette
+  readonly cover: string | null
   readonly seed: string
 }
+
+/** Where on the host the lyrics are, in CSS pixels from its top left. */
+export interface Protect {
+  readonly left: number
+  readonly top: number
+  readonly right: number
+  readonly bottom: number
+}
+
+/** Says what to draw at a `performance.now()`; null for the quiet idle picture. */
+export type Director = (now: number) => Frame | null
 
 export interface Visuals {
   /** `webgl` while the scenes draw; `gradient` without WebGL 2. */
   readonly kind: () => "webgl" | "gradient"
-  /** Shows a song: the colors ease in, and a new scene fades in when the song brings one. */
+  /** Shows a song: the colors ease in, and the picture fades through dark to the next song's. */
   readonly show: (look: Look) => void
+  /** Who says what each frame shows. */
+  readonly direct: (director: Director) => void
+  /** Keeps a patch dark and flash-free (the lyrics panel); null for none. */
+  readonly protect: (area: Protect | null) => void
   /** Stops drawing and removes everything it added to the host. */
   readonly dispose: () => void
 }
@@ -58,27 +104,48 @@ const showGradient = (host: HTMLElement, palette: CoverPalette): void => {
   host.style.background = gradientFor(palette)
 }
 
+/**
+ * A frame's 32 spectrum bands (low to high) from its stems: the bass and
+ * kick at the bottom, the band and the voice in the middle, the hats at
+ * the top, each band rippling a little on its own.
+ */
+export const writeFrameSpectrum = (bands: Uint8Array, frame: Frame, seconds: number): void => {
+  for (let i = 0; i < bands.length; i++) {
+    const x = i / (bands.length - 1)
+    const low = Math.max(frame.bass, frame.kick) * Math.exp(-x * 6)
+    const middle = (0.6 * frame.other + 0.5 * frame.vocals) * Math.exp(-(((x - 0.45) / 0.25) ** 2))
+    const high = (0.4 * frame.brightness + 0.8 * frame.hat) * Math.exp(-(((x - 0.9) / 0.2) ** 2))
+    const ripple = 0.85 + 0.15 * Math.sin(seconds * (2 + i * 0.7) + i * 1.9)
+    bands[i] = Math.round(Math.min(1, (low + middle + high) * ripple) * 255)
+  }
+}
+
 interface Program {
   readonly program: WebGLProgram
   readonly uniforms: ReadonlyMap<string, WebGLUniformLocation>
 }
 
-const compile = (gl: WebGL2RenderingContext, scene: SceneName): Program | null => {
+const compileProgram = (
+  gl: WebGL2RenderingContext,
+  name: string,
+  vertexSource: string,
+  fragmentSource: string
+): Program | null => {
   const shader = (type: number, source: string): WebGLShader | null => {
     const s = gl.createShader(type)
     if (s === null) return null
     gl.shaderSource(s, source)
     gl.compileShader(s)
     if (gl.getShaderParameter(s, gl.COMPILE_STATUS) !== true) {
-      console.error(`Visuals: ${scene} didn't compile`, gl.getShaderInfoLog(s))
+      console.error(`Visuals: ${name} didn't compile`, gl.getShaderInfoLog(s))
       gl.deleteShader(s)
       return null
     }
     return s
   }
   const version = "#version 300 es\n"
-  const vertex = shader(gl.VERTEX_SHADER, version + fullscreen)
-  const frag = shader(gl.FRAGMENT_SHADER, version + common + fragment + helpers + SCENE_SOURCES[scene])
+  const vertex = shader(gl.VERTEX_SHADER, version + vertexSource)
+  const frag = shader(gl.FRAGMENT_SHADER, version + fragmentSource)
   if (vertex === null || frag === null) return null
   const program = gl.createProgram()
   gl.attachShader(program, vertex)
@@ -87,7 +154,7 @@ const compile = (gl: WebGL2RenderingContext, scene: SceneName): Program | null =
   gl.deleteShader(vertex)
   gl.deleteShader(frag)
   if (gl.getProgramParameter(program, gl.LINK_STATUS) !== true) {
-    console.error(`Visuals: ${scene} didn't link`, gl.getProgramInfoLog(program))
+    console.error(`Visuals: ${name} didn't link`, gl.getProgramInfoLog(program))
     gl.deleteProgram(program)
     return null
   }
@@ -132,12 +199,21 @@ const dataTexture = (
   return texture
 }
 
+/** A picture drawn into and read back: a texture and its framebuffer. */
+interface Target {
+  readonly texture: WebGLTexture
+  readonly framebuffer: WebGLFramebuffer
+  readonly width: number
+  readonly height: number
+}
+
 /**
  * Starts the visuals in `host` (which should fill the area to draw, and be
- * positioned). Call `show` with each song, and `dispose` when done.
+ * positioned). Call `show` with each song, `direct` with what drives the
+ * picture, and `dispose` when done.
  */
 export const mountVisuals = (host: HTMLElement): Visuals => {
-  let target: Look = { palette: DEFAULT_PALETTE, seed: "" }
+  let target: Look = { palette: DEFAULT_PALETTE, cover: null, seed: "" }
   const canvas = document.createElement("canvas")
   const gl = canvas.getContext("webgl2", {
     alpha: false,
@@ -146,7 +222,7 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
     stencil: false,
     premultipliedAlpha: false,
     preserveDrawingBuffer: false,
-    powerPreference: "low-power"
+    powerPreference: "high-performance"
   })
 
   let kind: "webgl" | "gradient" = "gradient"
@@ -167,6 +243,8 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
         target = look
         showGradient(host, look.palette)
       },
+      direct: () => {},
+      protect: () => {},
       dispose: () => {
         host.style.background = ""
       }
@@ -185,50 +263,248 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
   })
   host.append(canvas)
 
-  // Unit 0: the fractal noise; unit 1: the spectrum. An empty vertex array:
-  // the full-screen triangle comes from gl_VertexID.
+  // Floating-point pictures where the GPU can draw into them, so scenes can
+  // run past white for the bloom; else plain bytes.
+  const floats = gl.getExtension("EXT_color_buffer_float") !== null
+  const makeTarget = (width: number, height: number): Target => {
+    const texture = gl.createTexture()
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+    gl.texImage2D(
+      gl.TEXTURE_2D,
+      0,
+      floats ? gl.RGBA16F : gl.RGBA8,
+      width,
+      height,
+      0,
+      gl.RGBA,
+      floats ? gl.HALF_FLOAT : gl.UNSIGNED_BYTE,
+      null
+    )
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+    const framebuffer = gl.createFramebuffer()
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer)
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0)
+    gl.clearColor(0, 0, 0, 1)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+    return { texture, framebuffer, width, height }
+  }
+  const dropTarget = (t: Target) => {
+    gl.deleteTexture(t.texture)
+    gl.deleteFramebuffer(t.framebuffer)
+  }
+
+  // Unit 0: the fractal noise; unit 1: the spectrum; unit 2: the cover.
   const fbm = dataTexture(gl, FBM_SIDE, FBM_SIDE, "rgba", true, fbmPixels())
   const spectrumBands = new Uint8Array(SPECTRUM_BANDS)
   const spectrum = dataTexture(gl, SPECTRUM_BANDS, 1, "r", false, spectrumBands)
+  const coverTexture = dataTexture(gl, 1, 1, "rgba", false, new Uint8Array([0, 0, 0, 255]))
+  let hasCover = false
+  let coverUrl: string | null = null
+  // An empty vertex array: full-screen triangles and sparks come from gl_VertexID.
   const vertexArray = gl.createVertexArray()
   gl.bindVertexArray(vertexArray)
 
-  const programs = new Map<SceneName, Program | null>()
-  const programFor = (scene: SceneName): Program | null => {
-    if (!programs.has(scene)) programs.set(scene, compile(gl, scene))
-    return programs.get(scene) ?? null
+  const sceneSource = (scene: SceneName) => common + fragment + helpers + SCENE_SOURCES[scene]
+  const programs = new Map<string, Program | null>()
+  const programFor = (name: string, vertexSource: string, fragmentSource: () => string): Program | null => {
+    if (!programs.has(name)) programs.set(name, compileProgram(gl, name, vertexSource, fragmentSource()))
+    return programs.get(name) ?? null
   }
+  const sceneProgram = (scene: SceneName) => programFor(scene, fullscreen, () => sceneSource(scene))
+  const postProgram = (name: string, source: string) => programFor(name, fullscreen, () => source)
 
-  let scene: SceneName | null = null
+  // The pictures, made to the drawing size (`resize`).
+  let sceneTarget: Target | null = null
+  let trails: [Target, Target] | null = null
+  let bloom: Array<Target> = []
+  let scale = 1
+
+  let director: Director = () => null
+  const calmer = window.matchMedia("(prefers-reduced-motion: reduce)")
+  let protectArea: Protect | null = null
   let seed = 0
+  let shown = false
   let shownSeed = ""
+  let idleScene: SceneName = "silk"
   let colors: CoverColors = target.palette.colors
+  let keyColor: Rgb = [0, 0, 0]
   let drive = 0
   const started = performance.now()
-  let lastFrame = 0
   let lastDraw = started
   let frame = 0
   let fadeTimer: ReturnType<typeof setTimeout> | undefined
+  // The last second's frame times, for the drawing size.
+  const gaps: Array<number> = []
 
   const resize = () => {
-    const { width, height } = renderSize(host.clientWidth, host.clientHeight)
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width
-      canvas.height = height
+    const ratio = window.devicePixelRatio || 1
+    const full = renderSize(host.clientWidth * ratio, host.clientHeight * ratio)
+    const width = Math.max(1, Math.round(full.width * scale))
+    const height = Math.max(1, Math.round(full.height * scale))
+    if (sceneTarget !== null && sceneTarget.width === width && sceneTarget.height === height) return
+    canvas.width = width
+    canvas.height = height
+    if (sceneTarget !== null) dropTarget(sceneTarget)
+    for (const t of trails ?? []) dropTarget(t)
+    for (const t of bloom) dropTarget(t)
+    sceneTarget = makeTarget(width, height)
+    trails = [makeTarget(width, height), makeTarget(width, height)]
+    bloom = []
+    let w = width
+    let h = height
+    for (let i = 0; i < BLOOM_LEVELS; i++) {
+      w = Math.max(1, Math.floor(w / 2))
+      h = Math.max(1, Math.floor(h / 2))
+      bloom.push(makeTarget(w, h))
+    }
+  }
+
+  const loadCover = (url: string | null) => {
+    if (url === coverUrl) return
+    coverUrl = url
+    hasCover = false
+    if (url === null) return
+    const image = new Image()
+    image.crossOrigin = "anonymous"
+    image.decoding = "async"
+    image.onload = () => {
+      if (disposed || coverUrl !== url) return
+      // A letterboxed video thumbnail loses its black bars (coverPixels.ts).
+      const { naturalWidth: width, naturalHeight: height } = image
+      const bars = LETTERBOXED_HOST.test(new URL(url, document.baseURI).hostname) ? Math.round(height / 8) : 0
+      const cropped = document.createElement("canvas")
+      cropped.width = width
+      cropped.height = Math.max(1, height - 2 * bars)
+      cropped.getContext("2d")?.drawImage(image, 0, bars, width, cropped.height, 0, 0, width, cropped.height)
+      gl.bindTexture(gl.TEXTURE_2D, coverTexture)
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, cropped)
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+      hasCover = true
+    }
+    image.src = url
+  }
+
+  const set = (program: Program) => {
+    const u = program.uniforms
+    return {
+      f: (name: string, value: number) => {
+        const at = u.get(name)
+        if (at !== undefined) gl.uniform1f(at, value)
+      },
+      v2: (name: string, x: number, y: number) => {
+        const at = u.get(name)
+        if (at !== undefined) gl.uniform2f(at, x, y)
+      },
+      v3: (name: string, [x, y, z]: Rgb) => {
+        const at = u.get(name)
+        if (at !== undefined) gl.uniform3f(at, x, y, z)
+      },
+      v4: (name: string, x: number, y: number, z: number, w: number) => {
+        const at = u.get(name)
+        if (at !== undefined) gl.uniform4f(at, x, y, z, w)
+      },
+      i: (name: string, value: number) => {
+        const at = u.get(name)
+        if (at !== undefined) gl.uniform1i(at, value)
+      },
+      at: (name: string) => u.get(name)
+    }
+  }
+
+  const bindTexture = (unit: number, texture: WebGLTexture) => {
+    gl.activeTexture(gl.TEXTURE0 + unit)
+    gl.bindTexture(gl.TEXTURE_2D, texture)
+  }
+
+  const drawTo = (to: Target | null, width: number, height: number) => {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, to === null ? null : to.framebuffer)
+    gl.viewport(0, 0, width, height)
+  }
+
+  const drawScene = (scene: SceneName, f: Frame, width: number, height: number): boolean => {
+    const program = sceneProgram(scene)
+    if (program === null) return false
+    gl.useProgram(program.program)
+    const u = set(program)
+    u.i("uFbm", 0)
+    u.i("uSpectrum", 1)
+    u.i("uCover", 2)
+    u.v2("uRes", width, height)
+    u.v4("uBands", f.bass, f.other, Math.max(f.hat, f.brightness * 0.6), f.mix)
+    u.f("uDrive", drive)
+    u.f("uSeed", seed)
+    u.f("uEnergy", f.intensity)
+    u.f("uBass", f.bass)
+    u.f("uHit", Math.min(1, Math.max(f.kick, 0.7 * f.impact)))
+    u.f("uHat", f.hat)
+    u.f("uLead", f.vocals)
+    u.f("uMelody", f.brightness)
+    u.f("uKick", f.kick)
+    u.f("uSnare", f.snare)
+    u.f("uTension", f.tension)
+    u.f("uImpact", f.impact)
+    u.f("uBeat", f.beat)
+    u.f("uBar", f.bar)
+    u.f("uHasCover", hasCover ? 1 : 0)
+    u.v3("uKeyColor", keyColor)
+    u.v3("uColorA", colors[0])
+    u.v3("uColorB", colors[1])
+    u.v3("uColorC", colors[2])
+    u.v3("uColorD", colors[3])
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    return true
+  }
+
+  const burstUniforms = new Float32Array(MAX_BURSTS * 4)
+  const drawSparks = (f: Frame, width: number, height: number) => {
+    if (f.bursts.length === 0) return
+    const sparks = programFor("sparks", particlesVertex, () => particlesFragment)
+    if (sparks === null) return
+    gl.useProgram(sparks.program)
+    burstUniforms.fill(0)
+    f.bursts.slice(0, MAX_BURSTS).forEach((burst, i) => {
+      burstUniforms.set([burst.age, burst.strength, burst.seed, burst.age < BURST_SECONDS ? 1 : 0], i * 4)
+    })
+    const u = set(sparks)
+    const bursts = u.at("uBursts")
+    if (bursts !== undefined) gl.uniform4fv(bursts, burstUniforms)
+    u.v2("uRes", width, height)
+    u.f("uPointScale", height / 1080)
+    u.v3("uColorA", colors[0])
+    u.v3("uColorD", colors[3])
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.ONE, gl.ONE)
+    gl.drawArrays(gl.POINTS, 0, MAX_BURSTS * PARTICLES_PER_BURST)
+    gl.disable(gl.BLEND)
+  }
+
+  const idleFrame = (seconds: number): Frame => {
+    const music = calmMusic(seconds)
+    return {
+      ...quietFrame(idleScene),
+      intensity: 0.25 + 0.35 * music.energy,
+      bass: music.bass,
+      mix: music.bands[3],
+      other: music.bands[1],
+      brightness: music.bands[2],
+      speed: 0.5 + 0.7 * music.energy
     }
   }
 
   const draw = (now: number) => {
-    const program = scene === null ? null : programFor(scene)
-    if (program === null) {
-      fallBack()
-      return
-    }
     const seconds = (now - started) / 1000
     const dt = Math.min(0.1, (now - lastDraw) / 1000)
     lastDraw = now
-    const music = calmMusic(seconds)
-    drive += dt * (0.6 + 0.8 * music.energy)
+    const directed = director(now) ?? idleFrame(seconds)
+    // A room that asked for less motion gets the show without its flashes, shockwaves and sparks.
+    const f = calmer.matches ? { ...directed, flash: 0, shock: 0, bursts: [], impact: directed.impact * 0.4 } : directed
+    drive += dt * f.speed
+
     const goal = target.palette.colors
     colors = [
       easeColor(colors[0], goal[0], dt),
@@ -236,44 +512,122 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
       easeColor(colors[2], goal[2], dt),
       easeColor(colors[3], goal[3], dt)
     ]
-    writeCalmSpectrum(spectrumBands, seconds)
+    keyColor = easeColor(keyColor, fromHsv(f.keyHue, 0.75, f.keyStrength), dt)
+    writeFrameSpectrum(spectrumBands, f, seconds)
 
-    gl.viewport(0, 0, canvas.width, canvas.height)
-    gl.useProgram(program.program)
-    gl.activeTexture(gl.TEXTURE0)
-    gl.bindTexture(gl.TEXTURE_2D, fbm)
-    gl.activeTexture(gl.TEXTURE1)
-    gl.bindTexture(gl.TEXTURE_2D, spectrum)
+    resize()
+    const scene = sceneTarget
+    const pair = trails
+    if (scene === null || pair === null) return
+    const { width, height } = scene
+    bindTexture(0, fbm)
+    bindTexture(1, spectrum)
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SPECTRUM_BANDS, 1, gl.RED, gl.UNSIGNED_BYTE, spectrumBands)
-    const u = program.uniforms
-    const set1 = (name: string, value: number) => {
-      const at = u.get(name)
-      if (at !== undefined) gl.uniform1f(at, value)
+    bindTexture(2, coverTexture)
+
+    // 1. The scene, over the one it is fading in from.
+    drawTo(scene, width, height)
+    if (f.previous !== null && f.fade < 1) {
+      if (!drawScene(f.previous, f, width, height)) return fallBack()
+      gl.enable(gl.BLEND)
+      gl.blendColor(0, 0, 0, f.fade)
+      gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA)
     }
-    const set3 = (name: string, [x, y, z]: Rgb) => {
-      const at = u.get(name)
-      if (at !== undefined) gl.uniform3f(at, x, y, z)
+    const drew = drawScene(f.scene, f, width, height)
+    gl.disable(gl.BLEND)
+    if (!drew) return fallBack()
+
+    // 2. Sparks.
+    drawSparks(f, width, height)
+
+    // 3. Trails: the newest picture into the other half of the pair.
+    const [previous, next] = pair
+    const trailsProgram = postProgram("feedback", feedback)
+    if (trailsProgram === null) return fallBack()
+    drawTo(next, width, height)
+    gl.useProgram(trailsProgram.program)
+    const t = set(trailsProgram)
+    bindTexture(3, scene.texture)
+    bindTexture(4, previous.texture)
+    t.i("uScene", 3)
+    t.i("uPrevious", 4)
+    const calm = f.kind === null || f.kind === "Verse" || f.kind === "Intro" || f.kind === "Outro"
+    t.f("uKeep", Math.min(0.94, (calm ? 0.5 : 0.62) + 0.28 * f.intensity + 0.1 * f.impact) * (1 - f.blackout))
+    t.f("uZoom", 1.002 + 0.012 * f.intensity * f.kick + 0.02 * f.impact + 0.012 * f.tension)
+    t.f("uTurn", 0.003 * Math.sin(f.bar * Math.PI * 2) * f.intensity)
+    t.f("uAspect", width / height)
+    gl.drawArrays(gl.TRIANGLES, 0, 3)
+    trails = [next, previous]
+
+    // 4. Bloom: down the sizes, keeping the brightest at the first; back up, adding.
+    const downProgram = postProgram("down", down)
+    const upProgram = postProgram("up", up)
+    if (downProgram === null || upProgram === null) return fallBack()
+    gl.useProgram(downProgram.program)
+    const d = set(downProgram)
+    d.i("uSource", 3)
+    let source: Target = next
+    bloom.forEach((level, i) => {
+      drawTo(level, level.width, level.height)
+      bindTexture(3, source.texture)
+      d.v2("uTexel", 1 / source.width, 1 / source.height)
+      d.f("uThreshold", i === 0 ? 0.75 : 0)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      source = level
+    })
+    gl.useProgram(upProgram.program)
+    const upper = set(upProgram)
+    upper.i("uSource", 3)
+    gl.enable(gl.BLEND)
+    gl.blendFunc(gl.ONE, gl.ONE)
+    for (let i = bloom.length - 1; i > 0; i--) {
+      const from = bloom[i]
+      const to = bloom[i - 1]
+      if (from === undefined || to === undefined) continue
+      drawTo(to, to.width, to.height)
+      bindTexture(3, from.texture)
+      upper.v2("uTexel", 1 / from.width, 1 / from.height)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
     }
-    const fbmAt = u.get("uFbm")
-    if (fbmAt !== undefined) gl.uniform1i(fbmAt, 0)
-    const spectrumAt = u.get("uSpectrum")
-    if (spectrumAt !== undefined) gl.uniform1i(spectrumAt, 1)
-    const resAt = u.get("uRes")
-    if (resAt !== undefined) gl.uniform2f(resAt, canvas.width, canvas.height)
-    const bandsAt = u.get("uBands")
-    if (bandsAt !== undefined) gl.uniform4f(bandsAt, ...music.bands)
-    set1("uDrive", drive)
-    set1("uSeed", seed)
-    set1("uEnergy", music.energy)
-    set1("uBass", music.bass)
-    set1("uHit", 0)
-    set1("uHat", 0)
-    set1("uLead", 0)
-    set1("uMelody", 0.5)
-    set3("uColorA", colors[0])
-    set3("uColorB", colors[1])
-    set3("uColorC", colors[2])
-    set3("uColorD", colors[3])
+    gl.disable(gl.BLEND)
+
+    // 5. The screen.
+    const screen = postProgram("composite", composite)
+    const glow = bloom[0]
+    if (screen === null || glow === undefined) return fallBack()
+    drawTo(null, width, height)
+    gl.useProgram(screen.program)
+    const s = set(screen)
+    bindTexture(3, next.texture)
+    bindTexture(4, glow.texture)
+    s.i("uImage", 3)
+    s.i("uBloom", 4)
+    s.f("uAspect", width / height)
+    s.f("uBloomStrength", 0.45 + 0.8 * f.intensity + 0.7 * f.impact)
+    s.f("uAberration", 0.0015 + 0.005 * f.kick * f.intensity + 0.009 * f.impact + 0.004 * f.tension)
+    s.f("uShockRadius", f.shockAge * 0.75)
+    s.f("uShock", f.shock * Math.exp(-f.shockAge * 1.5))
+    s.f("uFlash", f.flash)
+    s.v3("uFlashColor", [0.65 + 0.35 * colors[0][0], 0.65 + 0.35 * colors[0][1], 0.65 + 0.35 * colors[0][2]])
+    s.f("uBlackout", f.blackout)
+    s.f("uVignette", 0.6)
+    s.f("uGrain", 0.03)
+    s.f("uTime", seconds % 1000)
+    const box = protectArea
+    const hostWidth = host.clientWidth
+    const hostHeight = host.clientHeight
+    if (box !== null && hostWidth > 0 && hostHeight > 0) {
+      s.v4(
+        "uProtect",
+        box.left / hostWidth,
+        1 - box.bottom / hostHeight,
+        box.right / hostWidth,
+        1 - box.top / hostHeight
+      )
+      s.f("uProtectOn", 1)
+    } else {
+      s.f("uProtectOn", 0)
+    }
     gl.drawArrays(gl.TRIANGLES, 0, 3)
   }
 
@@ -281,11 +635,15 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
     frame = 0
     if (disposed || kind !== "webgl") return
     frame = requestAnimationFrame(tick)
-    // At most FPS frames a second; a little slack so 60 Hz screens get every other frame.
-    if (now - lastFrame < 1000 / FPS - 2) return
-    lastFrame = now
-    resize()
+    const gap = now - lastDraw
     draw(now)
+    // Each second, draw smaller if frames came slow, bigger once they come at
+    // 60. The middle gap, so a hitch (a screenshot, a tab switch) doesn't count.
+    if (gap < 250) gaps.push(gap)
+    if (gaps.length >= 60) {
+      scale = nextScale(scale, medianOf(gaps))
+      gaps.length = 0
+    }
   }
   const start = () => {
     if (frame === 0 && !document.hidden && !disposed && kind === "webgl") {
@@ -317,24 +675,27 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
       showGradient(host, look.palette)
       return
     }
-    if (scene === null) {
+    if (!shown) {
       // The first song: start in its colors, nothing to ease from.
-      scene = sceneFor(look.seed)
+      shown = true
+      idleScene = sceneFor(look.seed)
       seed = seedValue(look.seed)
       shownSeed = look.seed
       colors = look.palette.colors
+      loadCover(look.cover)
       start()
       return
     }
+    loadCover(look.cover)
     // The same song: its colors ease in where they are.
     if (look.seed === shownSeed) return
-    // Another song: fade out, change scene and variation while dark, fade
-    // back in. The colors ease across the fade.
+    // Another song: fade out, change variation while dark, fade back in.
+    // The colors ease across the fade.
     shownSeed = look.seed
     canvas.style.opacity = "0"
     clearTimeout(fadeTimer)
     fadeTimer = setTimeout(() => {
-      scene = sceneFor(look.seed)
+      idleScene = sceneFor(look.seed)
       seed = seedValue(look.seed)
       canvas.style.opacity = "1"
     }, FADE_MS)
@@ -343,12 +704,22 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
   return {
     kind: () => kind,
     show,
+    direct: (next) => {
+      director = next
+    },
+    protect: (area) => {
+      protectArea = area
+    },
     dispose: () => {
       disposed = true
       for (const cleanup of cleanups.splice(0)) cleanup()
       for (const program of programs.values()) if (program !== null) gl.deleteProgram(program.program)
+      if (sceneTarget !== null) dropTarget(sceneTarget)
+      for (const t of trails ?? []) dropTarget(t)
+      for (const t of bloom) dropTarget(t)
       gl.deleteTexture(fbm)
       gl.deleteTexture(spectrum)
+      gl.deleteTexture(coverTexture)
       gl.deleteVertexArray(vertexArray)
       canvas.remove()
       host.style.background = ""

@@ -1,5 +1,7 @@
 // Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
 
+import { hannWindow, makeFft } from "./fft.ts"
+
 /*
  * The spectrogram HT-Demucs reads and the one it writes back, worked out
  * here because ONNX can't hold a complex STFT: the exported model
@@ -26,67 +28,7 @@ const SCALE = 1 / Math.sqrt(N_FFT)
 /** Frames in a chunk of `length` samples. */
 export const framesOf = (length: number): number => Math.ceil(length / HOP)
 
-/** A periodic Hann window, as `torch.hann_window`. */
-const WINDOW = (() => {
-  const window = new Float64Array(N_FFT)
-  for (let n = 0; n < N_FFT; n++) {
-    window[n] = 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / N_FFT)
-  }
-  return window
-})()
-
-/** An in-place radix-2 complex FFT of size `N_FFT`, forward or inverse (unscaled). */
-const makeFft = () => {
-  const bits = Math.log2(N_FFT)
-  const reverse = new Uint32Array(N_FFT)
-  for (let i = 0; i < N_FFT; i++) {
-    let r = 0
-    for (let b = 0; b < bits; b++) r |= ((i >> b) & 1) << (bits - 1 - b)
-    reverse[i] = r
-  }
-  const cos = new Float64Array(N_FFT / 2)
-  const sin = new Float64Array(N_FFT / 2)
-  for (let k = 0; k < N_FFT / 2; k++) {
-    cos[k] = Math.cos((2 * Math.PI * k) / N_FFT)
-    sin[k] = Math.sin((2 * Math.PI * k) / N_FFT)
-  }
-  return (re: Float64Array, im: Float64Array, inverse: boolean): void => {
-    for (let i = 0; i < N_FFT; i++) {
-      const j = reverse[i] ?? 0
-      if (j > i) {
-        const r = re[i] ?? 0
-        re[i] = re[j] ?? 0
-        re[j] = r
-        const m = im[i] ?? 0
-        im[i] = im[j] ?? 0
-        im[j] = m
-      }
-    }
-    const sign = inverse ? 1 : -1
-    for (let size = 2; size <= N_FFT; size *= 2) {
-      const half = size / 2
-      const step = N_FFT / size
-      for (let start = 0; start < N_FFT; start += size) {
-        for (let k = 0; k < half; k++) {
-          const wr = cos[k * step] ?? 0
-          const wi = sign * (sin[k * step] ?? 0)
-          const a = start + k
-          const b = a + half
-          const br = re[b] ?? 0
-          const bi = im[b] ?? 0
-          const tr = br * wr - bi * wi
-          const ti = br * wi + bi * wr
-          const ar = re[a] ?? 0
-          const ai = im[a] ?? 0
-          re[b] = ar - tr
-          im[b] = ai - ti
-          re[a] = ar + tr
-          im[a] = ai + ti
-        }
-      }
-    }
-  }
-}
+const WINDOW = hannWindow(N_FFT)
 
 /** `signal` with `left` and `right` samples mirrored onto its ends, as `F.pad(…, mode='reflect')`. */
 export const reflectPad = (signal: Float32Array, left: number, right: number): Float32Array => {
@@ -118,7 +60,7 @@ export interface Stft {
 }
 
 export const makeStft = (): Stft => {
-  const fft = makeFft()
+  const fft = makeFft(N_FFT)
   const re = new Float64Array(N_FFT)
   const im = new Float64Array(N_FFT)
 

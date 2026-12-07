@@ -4,7 +4,7 @@ import type { Pixels } from "./palette.ts"
 export const COVER_SAMPLE = 64
 
 /** YouTube's video thumbnails are 4:3 with the 16:9 picture between black bars. */
-const LETTERBOXED_HOST = /(^|\.)ytimg\.com$/u
+export const LETTERBOXED_HOST = /(^|\.)ytimg\.com$/u
 
 /**
  * The cover at `url`, shrunk to `COVER_SAMPLE` square RGBA pixels, read in

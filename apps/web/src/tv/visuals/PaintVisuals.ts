@@ -1,28 +1,131 @@
 import { Component, Mount } from "@effect/ui"
-import { Effect, Schema, Stream } from "effect"
+import { SongId } from "@karaoke/api"
+import { Effect, Option, Schedule, Schema, Stream } from "effect"
+import { AudioEngine } from "../audio/AudioEngine.ts"
+import { type Choreography, choreographyOf, type Frame, frameAt } from "../show/choreography.ts"
+import { cuesOf } from "../show/cues.ts"
+import { makeLiveCues } from "../show/live.ts"
+import { SongShows } from "../show/SongShows.ts"
 import { loadCoverPixels } from "./coverPixels.ts"
 import { mountVisuals } from "./engine.ts"
-import { type CoverPalette, coverPalette, DEFAULT_PALETTE } from "./palette.ts"
+import { type CoverPalette, coverPalette, DEFAULT_PALETTE, fromHsv, type Rgb } from "./palette.ts"
+import { sceneFor } from "./scenes.ts"
 
 /** How long a cover may take to load before the song gets the stage's own colors. */
 const COVER_TIMEOUT = "6 seconds"
+/** How often to ask again for a show the server is still working out, and for how long. */
+const SHOW_RETRY = Schedule.spaced("15 seconds")
+const SHOW_TRIES = 40
+/** How often to look where the lyrics panel is. */
+const PROTECT_EVERY_MS = 500
 
 /**
- * Draws the visuals into the element: the song's cover colors and a scene
- * picked by `seed` (one per song). A new `cover` or `seed` eases into the
- * next song without restarting. `cover` is the song's artwork URL, or null
- * for the stage's own colors. The WebGL work lives in `engine.ts`; this only
- * connects it to the element's lifetime and its args.
+ * Marks the element the visuals keep dark and flash-free behind (the
+ * lyrics panel). The visuals also set `--show-vocal` (0 to 1, the singer's
+ * level), `--show-kick` (0 to 1, the kick) and `--show-glow` (a color, the
+ * song's) on it each frame, for it to glow with.
+ */
+export const PROTECT_ATTRIBUTE = "data-visuals-protect"
+
+const cssColor = ([red, green, blue]: Rgb) =>
+  `rgb(${Math.round(red * 255)} ${Math.round(green * 255)} ${Math.round(blue * 255)})`
+
+/**
+ * Draws the visuals into the element: the song's cover colors, and its
+ * show (`show/`) cued from the TV's audio clock once the server has worked
+ * it out; till then the backing track's live spectrum drives a scene. A
+ * new song eases in without restarting. `cover` is the song's artwork URL,
+ * or null for the stage's own colors; `seed` names the performance, so
+ * each gets its own scenes; `videoId` is the song, null for none. The WebGL
+ * work lives in `engine.ts`; this connects it to the element's lifetime,
+ * its args, the song's clock and its show.
  */
 export const PaintVisuals = Mount.make(
   "PaintVisuals",
-  { args: { cover: Schema.NullOr(Schema.String), seed: Schema.String } },
+  { args: { cover: Schema.NullOr(Schema.String), seed: Schema.String, videoId: Schema.NullOr(SongId) } },
   (node: HTMLElement, _args, changes) =>
     Effect.gen(function* () {
+      const engine = yield* AudioEngine
+      const shows = yield* SongShows
       const visuals = yield* Effect.acquireRelease(
         Effect.sync(() => mountVisuals(node)),
         (visuals) => Effect.sync(visuals.dispose)
       )
+
+      // The song now, and its show once it comes.
+      let videoId: SongId | null = null
+      let seed = "stage"
+      let choreography: Choreography | null = null
+      let live: ReturnType<typeof makeLiveCues> | null = null
+      let analyser: AnalyserNode | null = null
+      let bins = new Uint8Array(0)
+      let panel: HTMLElement | null = null
+
+      const listen = (): AnalyserNode | null => {
+        if (analyser !== null) return analyser
+        const graph = engine.graph
+        if (Option.isNone(graph)) return null
+        analyser = graph.value.context.createAnalyser()
+        analyser.fftSize = 2048
+        analyser.smoothingTimeConstant = 0.5
+        graph.value.music.connect(analyser)
+        bins = new Uint8Array(analyser.frequencyBinCount)
+        return analyser
+      }
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          const graph = engine.graph
+          if (analyser === null || Option.isNone(graph)) return
+          try {
+            graph.value.music.disconnect(analyser)
+          } catch {
+            // The engine's graph went with its context.
+          }
+        })
+      )
+
+      const glow = (frame: Frame) => {
+        if (panel === null || !panel.isConnected) return
+        panel.style.setProperty("--show-vocal", frame.vocals.toFixed(3))
+        panel.style.setProperty("--show-kick", (frame.kick * frame.intensity).toFixed(3))
+        panel.style.setProperty("--show-glow", cssColor(fromHsv(frame.keyHue, 0.6, 1)))
+      }
+
+      visuals.direct((now) => {
+        const position = engine.positionAt(now)
+        if (videoId === null || position === undefined || position.videoId !== videoId) return null
+        let frame: Frame | null = null
+        if (choreography !== null) {
+          frame = frameAt(choreography, position.seconds)
+        } else {
+          const ear = listen()
+          if (ear !== null && position.playing) {
+            live ??= makeLiveCues(sceneFor(seed))
+            ear.getByteFrequencyData(bins)
+            frame = live.next(bins, ear.context.sampleRate, now / 1000)
+          }
+        }
+        if (frame !== null) glow(frame)
+        return frame
+      })
+
+      // Where the lyrics panel is, kept dark behind.
+      const measure = () => {
+        panel = document.querySelector<HTMLElement>(`[${PROTECT_ATTRIBUTE}]`)
+        if (panel === null) return visuals.protect(null)
+        const box = panel.getBoundingClientRect()
+        const host = node.getBoundingClientRect()
+        visuals.protect({
+          left: box.left - host.left,
+          top: box.top - host.top,
+          right: box.right - host.left,
+          bottom: box.bottom - host.top
+        })
+      }
+      measure()
+      const measuring = setInterval(measure, PROTECT_EVERY_MS)
+      yield* Effect.addFinalizer(() => Effect.sync(() => clearInterval(measuring)))
+
       // Each cover is read once, however often its song comes round.
       const palettes = new Map<string, CoverPalette>()
       const paletteFor = (cover: string | null): Effect.Effect<CoverPalette> => {
@@ -37,13 +140,46 @@ export const PaintVisuals = Mount.make(
           Effect.orElseSucceed(() => DEFAULT_PALETTE)
         )
       }
-      // `changes` starts with the current args; a newer song cancels a cover still loading.
+      // The show, asked for again while the server is still working it out.
+      const showFor = (song: SongId, songSeed: string) =>
+        shows.show(song).pipe(
+          Effect.retry({ schedule: SHOW_RETRY, times: SHOW_TRIES }),
+          Effect.map((show) => choreographyOf(cuesOf(show), songSeed)),
+          Effect.tap((made) =>
+            Effect.sync(() => {
+              if (videoId === song) choreography = made
+            })
+          ),
+          Effect.tapError((error) => Effect.logInfo("Visuals: no show for this song, following the music", error)),
+          Effect.ignore
+        )
+
+      // `changes` starts with the current args; a newer song cancels the last one's loading.
       yield* changes.pipe(
-        Stream.changesWith((a, b) => a.cover === b.cover && a.seed === b.seed),
-        Stream.switchMap(({ cover, seed }) =>
-          Stream.fromEffect(paletteFor(cover).pipe(Effect.map((palette) => ({ palette, seed }))))
+        Stream.changesWith((a, b) => a.cover === b.cover && a.seed === b.seed && a.videoId === b.videoId),
+        Stream.switchMap((args) =>
+          Stream.fromEffect(
+            Effect.gen(function* () {
+              if (args.videoId !== videoId || args.seed !== seed) {
+                videoId = args.videoId
+                seed = args.seed
+                choreography = null
+                live = null
+              }
+              const look = paletteFor(args.cover).pipe(
+                Effect.tap((palette) =>
+                  Effect.sync(() => visuals.show({ palette, cover: args.cover, seed: args.seed }))
+                )
+              )
+              const song = args.videoId
+              yield* Effect.all([look, song === null ? Effect.void : showFor(song, args.seed)], {
+                concurrency: 2,
+                discard: true
+              })
+            })
+          )
         ),
-        Stream.runForEach((look) => Effect.sync(() => visuals.show(look)))
+        Stream.runDrain
       )
     }).pipe(Effect.andThen(Effect.never), Effect.as(Component.noop))
 )

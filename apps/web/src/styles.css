@@ -89,6 +89,19 @@ body {
   mask-image: linear-gradient(to bottom, black calc(100% - 2rem), transparent);
 }
 
+/*
+ * The visuals (src/tv/visuals/PaintVisuals.ts) set --show-vocal (the
+ * singer's level), --show-kick and --show-glow (the song's harmony as a
+ * color) on the panel every frame: it glows as the singer sings and
+ * catches the kick on its edge. Without a show they stay at nothing.
+ */
+.lyrics-panel {
+  box-shadow: 0 0 calc(16px + var(--show-vocal, 0) * 56px) calc(var(--show-kick, 0) * 4px)
+    color-mix(in oklab, var(--show-glow, transparent) calc(var(--show-vocal, 0) * 40%), transparent);
+  outline: 1px solid
+    color-mix(in oklab, var(--show-glow, transparent) calc(8% + var(--show-kick, 0) * 45%), transparent);
+}
+
 /* FollowSongClock sets --song-progress on the panel. */
 .song-progress-fill {
   width: var(--song-progress, 0%);

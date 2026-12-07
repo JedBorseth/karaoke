@@ -34,3 +34,10 @@ vec3 glow(float x) {
 float spectrum(highp float x) {
   return texture(uSpectrum, vec2(clamp(x, 0.0, 1.0), 0.5)).r;
 }
+
+// 0 to 1 from any number, the same every time. Worked in highp: in
+// mediump the sine of a big number is noise of the wrong kind.
+float hash11(highp float n) {
+  highp float x = sin(n * 12.9898) * 43758.5453;
+  return float(fract(x));
+}
