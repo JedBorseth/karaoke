@@ -9,7 +9,7 @@ import { type PrepStatus, QueueEntry, QueueEntryId, Song, SongId } from "@karaok
 import { DateTime, Effect, FileSystem, Option, Path } from "effect"
 import { isCurrentTrack, KARAOKE_VERSION, makeKaraokeCache, tracksToEvict, trackText } from "../src/karaoke/cache.ts"
 import { parseDeviceSetting, parseGpus, pickDevice } from "../src/karaoke/device.ts"
-import { checkModel, KARAOKE_MODEL } from "../src/karaoke/model.ts"
+import { ALIGN_MODEL, checkAlignModel, checkModel, KARAOKE_MODEL } from "../src/karaoke/model.ts"
 import { CHUNK, chunkStarts, STRIDE, separateVocals, weightAt } from "../src/karaoke/separate.ts"
 import {
   FAILURE_RETRY_MS,
@@ -436,6 +436,12 @@ describe("model", () => {
       writeFileSync(model, "not a model")
       const wrongSize = yield* Effect.flip(checkModel(fs, model))
       assert.include(wrongSize.message, "11 bytes")
+
+      const alignModel = join(directory, ALIGN_MODEL.fileName)
+      const noAlign = yield* Effect.flip(checkAlignModel(fs, alignModel))
+      assert.include(noAlign.message, "export-align-model.sh")
+      writeFileSync(alignModel, "not a model either")
+      assert.include((yield* Effect.flip(checkAlignModel(fs, alignModel))).message, "18 bytes")
     }).pipe(Effect.provide(NodeServices.layer))
   )
 })

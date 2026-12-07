@@ -12,8 +12,11 @@ import { Array as Arr, Effect, type FileSystem, Option, Order, type Path, Schema
  * and songs still in the queue are never dropped.
  */
 
-/** Changes when tracks come out differently, so old ones are made again. */
-export const KARAOKE_VERSION = 1
+/**
+ * Changes when tracks come out differently, so old ones are made again.
+ * 2: the vocals' letters (`letters.json`), for lining up the lyrics.
+ */
+export const KARAOKE_VERSION = 2
 
 export const PARTS = ["instrumental", "vocals"] as const
 export type KaraokePart = (typeof PARTS)[number]

@@ -5,21 +5,23 @@ import { MATCHER_VERSION, queryOf } from "../lyrics/lrclib.ts"
 import { TimedLyrics } from "../lyrics/service.ts"
 import type { KaraokeCache } from "./cache.ts"
 import { chartOf, type SongChart } from "./chart.ts"
+import { LETTERS_FILE, lettersFrom } from "./letters.ts"
 import { pitchTrackOf } from "./track.ts"
 
 /*
- * Each made track's chart, kept beside it as `chart.json`. The prep worker
- * makes it as soon as the vocals are out (so it is ready with the song);
- * asking for a chart that isn't there makes it then. It is made again when
- * the charting changes (`CHART_VERSION`), and a chart made without lyrics
- * a week later, as LRCLIB keeps growing, or as soon as the lyrics matcher
- * changes (`MATCHER_VERSION`), as it may find them now. When the lyrics can't be looked up
- * just now (LRCLIB down), the chart is answered with its notes alone and not
- * kept, so the next ask tries again.
+ * Each made track's chart, kept beside it as `chart.json`, its words lined
+ * up with the singing when the track has `letters.json` (`align.ts`). The
+ * prep worker makes it as soon as the vocals are out (so it is ready with
+ * the song); asking for a chart that isn't there makes it then. It is made
+ * again when the charting changes (`CHART_VERSION`), and a chart made
+ * without lyrics a week later, as LRCLIB keeps growing, or as soon as the
+ * lyrics matcher changes (`MATCHER_VERSION`), as it may find them now. When
+ * the lyrics can't be looked up just now (LRCLIB down), the chart is
+ * answered with its notes alone and not kept, so the next ask tries again.
  */
 
 /** Changes when charts come out differently, so kept ones are made again. */
-export const CHART_VERSION = 1
+export const CHART_VERSION = 2
 
 export const CHART_FILE = "chart.json"
 export const PITCH_FILE = "pitch.json"
@@ -143,7 +145,9 @@ export const makeChartStore = (
       }
       const lyrics = yield* Effect.result(lyricsOf(videoId))
       const lines = Result.isSuccess(lyrics) ? Option.getOrNull(lyrics.success) : null
-      const chart = compact(chartOf(maybeTrack.value, lines))
+      // What the alignment model heard, when it ran: the words are lined up with it.
+      const letters = Option.getOrNull(Option.flatMap(yield* cache.readText(videoId, LETTERS_FILE), lettersFrom))
+      const chart = compact(chartOf(maybeTrack.value, lines, letters))
       if (Result.isSuccess(lyrics)) {
         yield* cache
           .writeText(videoId, CHART_FILE, chartText(chart, lines !== null, now()))

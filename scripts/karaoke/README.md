@@ -89,3 +89,32 @@ instruction sets, `torch.onnx.export` constant-folds the cross-transformer's
 sinusoidal positional embeddings (`sin`/`cos`/`exp`), which can differ by 1 ULP
 in `float32` and change the SHA-256 while still matching PyTorch and ONNX
 Runtime well within tolerance (`< 1e-4` / `< 1e-3`).
+
+# Lyrics alignment model export
+
+`scripts/export-align-model.sh` exports wav2vec 2.0 "base" fine-tuned for
+English speech recognition (torchaudio's `WAV2VEC2_ASR_BASE_960H`, Meta's
+fairseq weights, MIT) to `wav2vec2-base-960h-letters.onnx`, through
+`export_align.py`. The separation runner runs it on the separated vocals and
+keeps each frame's letter log-probabilities as `letters.json`; the server
+lines the lyrics up with them (`apps/server/src/karaoke/align.ts`).
+
+- **Input**: `audio`, `[1, samples]` 16 kHz mono (`float32`), any length.
+- **Output**: `logprobs`, `[1, frames, 29]` log-softmax over the model's
+  letters (`-` blank, `|` word gap, `A`–`Z`, `'`), a frame every 20 ms.
+
+`export_align.py` checks the export against PyTorch through ONNX Runtime on
+4 s and 11 s of noise (max abs diff `< 1e-3`; typically `~3e-5`).
+
+```sh
+KARAOKE_EXPORT_WORK_DIR=/path/to/export-work \
+KARAOKE_MODEL_DIR=/path/to/models \
+scripts/export-align-model.sh
+```
+
+It shares the work directory's layout (and can share the directory itself)
+with `export-karaoke-model.sh`; `KARAOKE_ALIGN_MODEL_SHA256` enforces an
+exact hash. Scratch space is about 2 GB, the download 360 MB, and the
+output `377,826,537` bytes (fp32, so the runner's CPU fallback can run it).
+On Linux x86_64 with the pinned versions its SHA-256 was
+`86f775619cbc708e166c53f232d35ffb3e186b0476a7593a5bb586bf545571dd`.
