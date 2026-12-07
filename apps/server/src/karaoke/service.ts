@@ -27,7 +27,7 @@ import { composeShow } from "../show/compose.ts"
 import { ShowRunnerArgsJson } from "../show/runnerArgs.ts"
 import { type KaraokePart, makeKaraokeCache, type TrackFile } from "./cache.ts"
 import type { SongChart } from "./chart.ts"
-import { ChartLyrics, makeChartStore } from "./charts.ts"
+import { ChartLyrics, makeChartStore, PITCH_FILE } from "./charts.ts"
 import {
   CUDA_PROVIDER_FIX,
   CUDA_PROVIDER_LIBRARY,
@@ -51,10 +51,12 @@ import {
   checkAlignModel,
   checkModel,
   checkShowModels,
+  ensurePitchModel,
   KARAOKE_MODEL,
+  PITCH_MODEL,
   STEMS_MODEL
 } from "./model.ts"
-import { RunnerArgsJson } from "./runnerArgs.ts"
+import { PitchRunnerArgsJson, RunnerArgsJson } from "./runnerArgs.ts"
 import {
   initialState,
   nextJob,
@@ -143,6 +145,9 @@ class SeparationError extends Schema.TaggedError<SeparationError>()("SeparationE
 
 const encodeRunnerArgs = Schema.encodeSync(RunnerArgsJson)
 const encodeShowRunnerArgs = Schema.encodeSync(ShowRunnerArgsJson)
+const encodePitchRunnerArgs = Schema.encodeSync(PitchRunnerArgsJson)
+/** The longest tracking one song's pitch again may take: seconds, but a busy box can stretch it. */
+const REPITCH_TIMEOUT = Duration.minutes(5)
 const decodeAnalysis = Schema.decodeUnknownEffect(AnalysisJson)
 
 /** `known` with each fact's song added or dropped by `has`. */
@@ -200,6 +205,11 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         Config.withDefault(path.join(dataDir, "models", ALIGN_MODEL.fileName))
       )
     )
+    const pitchModelPath = path.resolve(
+      yield* Config.String("KARAOKE_PITCH_MODEL_PATH").pipe(
+        Config.withDefault(path.join(dataDir, "models", PITCH_MODEL.fileName))
+      )
+    )
     const stemsModelPath = path.resolve(
       yield* Config.String("KARAOKE_STEMS_MODEL_PATH").pipe(
         Config.withDefault(path.join(dataDir, "models", STEMS_MODEL.fileName))
@@ -224,7 +234,6 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
     const cache = makeKaraokeCache(fs, path, directory, maxBytes)
     // Tracks a server that is gone left half made (a server still stopping finishes with its own).
     yield* cache.dropStrays
-    const charts = makeChartStore(cache, lyrics.lines, () => Date.now())
 
     // DEVICE
 
@@ -384,6 +393,60 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
       return undefined
     })
 
+    /** The pitch model, when it is there or can be downloaded now; tried again a minute after it couldn't. */
+    let pitchModelTriedAt = Number.NEGATIVE_INFINITY
+    let pitchMissingLogged = false
+    const pitchModelNow = Effect.gen(function* () {
+      if (Date.now() - pitchModelTriedAt < MODEL_RETRY_MS) return undefined
+      const checked = yield* Effect.result(ensurePitchModel(fs, pitchModelPath))
+      if (checked._tag === "Success") {
+        pitchMissingLogged = false
+        return checked.success
+      }
+      pitchModelTriedAt = Date.now()
+      if (!pitchMissingLogged) {
+        pitchMissingLogged = true
+        yield* Effect.logWarning(`${checked.failure.message}. The vocals' pitch is tracked with YIN`)
+      }
+      return undefined
+    })
+
+    /** Tracks a made track's vocals again with the pitch model, in a process of its own (`pitchRunner.ts`). */
+    const repitch = (videoId: string) =>
+      Effect.gen(function* () {
+        const pitchModel = yield* pitchModelNow
+        if (pitchModel === undefined) return yield* Effect.fail("There is no pitch model")
+        const runner = fileURLToPath(new URL("./pitchRunner.ts", import.meta.url))
+        const args = encodePitchRunnerArgs({
+          pitchModel,
+          vocals: path.join(directory, videoId, "vocals.m4a"),
+          out: path.join(directory, videoId, PITCH_FILE),
+          ffmpeg,
+          threads,
+          maxSeconds: MAX_SECONDS
+        })
+        const handle = yield* spawner.spawn(
+          ChildProcess.make("nice", ["-n", "19", process.execPath, runner, args], {
+            env: runnerEnv,
+            extendEnv: true,
+            forceKillAfter: KILL_GRACE
+          })
+        )
+        const [log, exitCode] = yield* Effect.all(
+          [handle.stderr.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode, Stream.runDrain(handle.stdout)],
+          { concurrency: "unbounded" }
+        )
+        if (exitCode !== 0) return yield* Effect.fail(`exit ${exitCode}: ${log.trim().slice(-300)}`)
+        yield* Effect.logInfo("Tracked the vocals' pitch again with SwiftF0", videoId)
+      }).pipe(
+        Effect.scoped,
+        Effect.catchTag("PlatformError", (error) => Effect.fail(error.message)),
+        Effect.timeoutOrElse({ duration: REPITCH_TIMEOUT, orElse: () => Effect.fail("it took too long") }),
+        Effect.withSpan("KaraokePrep.repitch", { attributes: { videoId } })
+      )
+
+    const charts = makeChartStore(cache, lyrics.lines, () => Date.now(), repitch)
+
     const setProgress = (videoId: string, progress: number) =>
       update((s) => ({ ...s, working: Option.some({ videoId, progress }) }))
 
@@ -392,9 +455,11 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
       Effect.gen(function* () {
         const runner = fileURLToPath(new URL("./runner.ts", import.meta.url))
         const alignModel = yield* alignModelNow
+        const pitchModel = yield* pitchModelNow
         const args = encodeRunnerArgs({
           model,
           ...(alignModel === undefined ? {} : { alignModel }),
+          ...(pitchModel === undefined ? {} : { pitchModel }),
           song,
           outDir: cache.partFolder(videoId),
           ffmpeg,
@@ -423,6 +488,11 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
                   yield* Effect.logWarning(
                     "The lyrics will be timed without the vocals' letters",
                     line.slice("unaligned ".length)
+                  )
+                } else if (line.startsWith("unpitched ")) {
+                  yield* Effect.logWarning(
+                    "The vocals' pitch was tracked with YIN: the pitch model failed",
+                    line.slice("unpitched ".length)
                   )
                 } else if (line.startsWith("fallback ")) {
                   yield* Effect.logWarning("Vocal separation fell back to the CPU", line.slice("fallback ".length))

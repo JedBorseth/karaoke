@@ -1,14 +1,14 @@
 ---
 
 name: sync-review
-description: The feedback loop for lyric timing and TV sync. Scores every chart's word timings against an independent hearing of the vocals (Whisper), records a real take on the TV headlessly, and reviews it (what the screen lit against what the video plays, plus contact sheets of every line). Use for any change to lyric alignment, charts, the song clock or the TV's lyrics and notes (align.ts, chart.ts, LyricTiming, FollowSongClock, flatStage), when asked to demo, record or "watch" a song, or when someone says the lyrics are out of sync.
+description: The feedback loop for lyric timing, the melody's notes and TV sync. Scores every chart's notes and words against hand-made UltraStar charts and its word timings against an independent hearing of the vocals (Whisper), records a real take on the TV headlessly, and reviews it (what the screen lit against what the video plays, plus contact sheets of every line). Use for any change to lyric alignment, pitch tracking, charts, the song clock or the TV's lyrics and notes (align.ts, chart.ts, swiftF0.ts, track.ts, LyricTiming, FollowSongClock, flatStage), when asked to demo, record or "watch" a song, or when someone says the lyrics are out of sync.
 ---
 
 # Sync review
 
-Two loops, one fast and one slow. Run the fast one on every change to how words are timed; run the slow one before you ship, and whenever you need to see what a singer sees.
+Two loops, one fast and one slow. Run the fast one on every change to how notes or words are timed; run the slow one before you ship, and whenever you need to see what a singer sees.
 
-1. **Score the charts** (seconds): `apps/server/scripts/sync-score.ts` charts each corpus song again with the code as it is now and holds its words against Whisper's.
+1. **Score the charts** (seconds): `apps/server/scripts/chart-vs-human.ts` charts each corpus song again with the code as it is now and holds its notes and words up against hand-made UltraStar charts; `apps/server/scripts/sync-score.ts` holds its words against Whisper's.
 2. **Record and review a take** (about 5 minutes a song): the TV plays the song headlessly with the song's own vocals as the singer, and `review.py` checks what was on screen against what the video plays.
 
 The scripts are in `scripts/` next to this file. Paths below: `$SKILL` is this directory, `$WORK` is a scratch directory of yours (your scratchpad), `$DATA` your own server data dir.
@@ -44,7 +44,7 @@ pnpm --filter @karaoke/web build   # the server serves the built TV
 
 ## The corpus
 
-A corpus song is `$WORK/eval/<videoId>/` with `lyrics.json` and `whisper.json`, and its prep output (`pitch.json`, `letters.json`, `vocals.m4a`) in `$DATA/karaoke/<videoId>/`.
+A corpus song is `$WORK/eval/<videoId>/` with `lyrics.json`, `whisper.json` and, when there is one, a hand-made chart `ultrastar.txt` (more than one: `ultrastar-2.txt`, …), and its prep output (`pitch.json`, `letters.json`, `vocals.m4a`) in `$DATA/karaoke/<videoId>/`.
 
 ```sh
 id=$(curl -s "localhost:3419/songs?search=moon%20kanye%20west" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["videoId"])')
@@ -54,9 +54,30 @@ mkdir -p $WORK/eval/$id && curl -s localhost:3419/lyrics/$id > $WORK/eval/$id/ly
 HF_HOME=$WORK/hf $WORK/evalenv/bin/python -I $SKILL/scripts/whisper_words.py $DATA/karaoke/$id/vocals.m4a $WORK/eval/$id/whisper.json
 ```
 
+Hand-made charts: the [allkaraoke](https://github.com/Asvarox/allkaraoke) repo keeps about a thousand under `public/songs/*.txt` (`gh api 'search/code?q=repo:Asvarox/allkaraoke+"%23TITLE:Mr. Brightside"'` finds one; fetch it from `raw.githubusercontent.com/Asvarox/allkaraoke/HEAD/public/songs/<file>`). They carry the song's lyrics and no license: keep them in `$WORK`, never in the repo. A chart is made to its own copy of the song (`#VIDEO`), so the scorer lines it up with ours itself.
+
 Pick songs that break things: repeated chorus lines (Moon, `NGywD7LVnGY`), backing vocals in parentheses (Moon, Blinding Lights `J7p4bzqLvCw`), fast dense verses and abbreviations (Mr. Brightside `m2zUrruKjDQ`), long held notes (Don't Stop Believin' `mM3Vmn4pdog`).
 
 ## 1. Score the charts
+
+Against hand-made charts, notes and words:
+
+```sh
+node apps/server/scripts/chart-vs-human.ts $DATA $WORK/eval            # the table
+```
+
+| Column           | Means                                                                       | Good                                 |
+| ---------------- | --------------------------------------------------------------------------- | ------------------------------------ |
+| F1 (P, R)        | our notes starting within 100 ms and a semitone of a human note, one to one | up; two human charts agree about 86% |
+| onset            | median gap from our note starts to the nearest human note start, ms         | down                                 |
+| covered          | share of the human notes' time we have a note in                            | up                                   |
+| pitch            | where both have a note, share where ours is within a semitone               | about 90%+: the singer's own ceiling |
+| extra            | share of our notes' time where the human chart has none                     | down (they leave breaths out)        |
+| words ±0.15/±0.3 | human chart's words we start that near, matched in order by spelling        | up                                   |
+
+The first run fits each chart to our copy of the song (offset, octave and a slow drift) and keeps the fit beside it (`ultrastar.fit.json`), so later runs are held up against the same thing; delete it to fit again. Fit it from a SwiftF0 `pitch.json`. To score `main` for a before/after, check it out in a scratch worktree (`git worktree add $WORK/main origin/main`, symlink `node_modules`), copy the script in if it isn't there, and run it there against the same `$WORK/eval`.
+
+Against Whisper, words only:
 
 ```sh
 node apps/server/scripts/sync-score.ts $DATA $WORK/eval            # the table
@@ -109,7 +130,18 @@ Check the frame rate first with `node record.mjs $WORK/t $id --test 25` (`RESTAR
 
 ## Where it stood (Dec 2026)
 
-Before and after the whole-song alignment (`align.ts`), on this corpus:
+The notes, before and after SwiftF0 and fitting them to the words (`chart-vs-human.ts`, on hand-made charts from allkaraoke and neopitch):
+
+| Song                 | F1          | covered  | pitch       |
+| -------------------- | ----------- | -------- | ----------- |
+| Don't Stop Believin' | 46.7 → 56.0 | 75 → 87% | 89.8 → 90.0 |
+| Mr. Brightside       | 62.4 → 72.6 | 76 → 89% | 98.7 → 96.6 |
+| Mr. Brightside (2nd) | 59.7 → 65.7 | 75 → 88% | 97.5 → 93.9 |
+| Blinding Lights      | 61.9 → 67.2 | 79 → 94% | 89.7 → 89.9 |
+
+Words against the hand-made charts: 80–94% of theirs within 150 ms of ours, unchanged by it.
+
+The words against Whisper, before and after the whole-song alignment (`align.ts`):
 
 | Song                       | ±0.3 s    | >1.5 s | crushed |
 | -------------------------- | --------- | ------ | ------- |

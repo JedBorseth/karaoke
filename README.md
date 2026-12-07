@@ -138,8 +138,9 @@ apps/server/      @karaoke/server: Effect services (Catalog, Queue, Session), HT
   src/karaoke/    Vocal separation: HT-Demucs (ONNX) on the GPU or CPU in a child
                   process (runner.ts), STFT, chunk blending, the track cache,
                   per-song prep status and GET /karaoke/:videoId/*.m4a;
-                  the melody chart (chart.ts: notes from the vocals' pitch
-                  track, words timed to them; charts.ts: kept as chart.json);
+                  the melody chart (swiftF0.ts: the vocals' pitch; chart.ts:
+                  notes from it, fitted to the words; charts.ts: kept as
+                  chart.json);
                   lyrics alignment (letters.ts: what wav2vec 2.0 hears in the
                   vocals; align.ts: CTC forced alignment of LRCLIB's lines)
   src/show/       Each song's show: stems and beats in a child process
@@ -281,6 +282,7 @@ token server is unauthenticated, so keep it that way.
 | `AUDIO_CACHE_MAX_BYTES`    | unlimited                                       | Audio cache size cap; unset, every downloaded song is kept for good. Set, least recently used songs go first, queued songs never                   |
 | `KARAOKE_MODEL_PATH`       | `<data>/models/htdemucs-ft-vocals.onnx`         | The vocal separation model ([Vocal separation](#vocal-separation))                                                                                 |
 | `KARAOKE_ALIGN_MODEL_PATH` | `<data>/models/wav2vec2-base-960h-letters.onnx` | The lyrics alignment model ([Lyrics alignment](#lyrics-alignment))                                                                                 |
+| `KARAOKE_PITCH_MODEL_PATH` | `<data>/models/swift-f0.onnx`                   | The pitch model, downloaded there by itself ([Melody chart](#melody-chart))                                                                        |
 | `KARAOKE_STEMS_MODEL_PATH` | `<data>/models/htdemucs-stems.onnx`             | HT-Demucs with all four stems, for the TV's shows ([Song shows](#song-shows))                                                                      |
 | `KARAOKE_BEATS_MODEL_PATH` | `<data>/models/beat-this-final0.onnx`           | The beat tracker, for the TV's shows ([Song shows](#song-shows))                                                                                   |
 | `KARAOKE_DEVICE`           | `auto`                                          | Where separation runs: `auto` (the GPU with the most memory, if 4 GB or more), `cpu`, `cuda` or `cuda:<n>` (as `nvidia-smi` numbers them)          |
@@ -356,6 +358,25 @@ of main memory.
    fell back to the CPU`, usually missing CUDA or cuDNN libraries); either
    way songs are separated on the CPU. Set `KARAOKE_DEVICE=cpu` to keep the
    GPU free.
+
+### Melody chart
+
+The notes on the TV come from the separated vocals. The separation runner
+tracks their pitch with [SwiftF0](https://github.com/lars76/swift-f0) (MIT,
+135 kB, about 3 s a song on the CPU) and keeps it as `pitch.json`. The
+server downloads the model into `<data>/models/swift-f0.onnx` the first time
+it needs it, from the commit it was tested at, and checks its SHA-256.
+Without it (offline, say) the pitch is tracked with YIN, as before. When the
+song is charted, notes are cut from the pitch where the voice stops or holds a
+new pitch, then fitted to the words: a note sung across two words is cut
+where the second starts, and a sung word with no note gets one. Songs
+separated before SwiftF0 have their kept vocals tracked again (a few seconds)
+the next time they are charted.
+
+Against hand-made UltraStar charts of four songs, this finds 66–73% of their
+notes at the right time and pitch (onset+pitch F1; it was 47–62% with YIN).
+Two hand-made charts of the same song agree on about 86%. The `sync-review`
+skill (`.agents/skills/sync-review/`) has the yardstick.
 
 ### Lyrics alignment
 

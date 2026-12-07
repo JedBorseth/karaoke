@@ -6,7 +6,7 @@ import { TimedLyrics } from "../lyrics/service.ts"
 import type { KaraokeCache } from "./cache.ts"
 import { chartOf, type SongChart } from "./chart.ts"
 import { LETTERS_FILE, lettersFrom } from "./letters.ts"
-import { pitchTrackOf } from "./track.ts"
+import { isCurrentTracker, type PitchTrack, pitchTrackOf } from "./track.ts"
 
 /*
  * Each made track's chart, kept beside it as `chart.json`, its words lined
@@ -18,10 +18,14 @@ import { pitchTrackOf } from "./track.ts"
  * lyrics matcher changes (`MATCHER_VERSION`), as it may find them now. When
  * the lyrics can't be looked up just now (LRCLIB down), the chart is
  * answered with its notes alone and not kept, so the next ask tries again.
+ *
+ * A track whose pitch was tracked by YIN (before SwiftF0) has its vocals
+ * tracked again first (`repitch`), when the store is given a way to: a few
+ * seconds, once a song. If that fails, it is charted from the YIN track.
  */
 
 /** Changes when charts come out differently, so kept ones are made again. */
-export const CHART_VERSION = 3
+export const CHART_VERSION = 4
 
 export const CHART_FILE = "chart.json"
 export const PITCH_FILE = "pitch.json"
@@ -143,13 +147,36 @@ export interface ChartStore {
 export const makeChartStore = (
   cache: KaraokeCache,
   lyricsOf: ChartLyrics["Service"]["lines"],
-  now: () => number
+  now: () => number,
+  /** Tracks a made track's vocals again with the current pitch tracker, into its `pitch.json`. */
+  repitch?: (videoId: string) => Effect.Effect<void, string>
 ): ChartStore => {
+  const readTrack = (videoId: string) => Effect.map(cache.readText(videoId, PITCH_FILE), Option.map(pitchTrackOf))
+
+  /** The song's pitch track, tracked again first when an older tracker heard it. */
+  const trackOf = (videoId: string) =>
+    Effect.gen(function* () {
+      const read = yield* readTrack(videoId)
+      if (Option.isNone(read) || Option.isNone(read.value)) return read
+      if (repitch === undefined || isCurrentTracker(read.value.value)) return read
+      const tracked = yield* Effect.result(repitch(videoId))
+      if (tracked._tag === "Failure") {
+        yield* Effect.logWarning(
+          "Tracking the pitch again failed; charting from the old track",
+          videoId,
+          tracked.failure
+        )
+        return read
+      }
+      const again = yield* readTrack(videoId)
+      return Option.isSome(again) && Option.isSome(again.value) ? again : read
+    })
+
   const make = (videoId: string) =>
     Effect.gen(function* () {
-      const maybeText = yield* cache.readText(videoId, PITCH_FILE)
-      if (Option.isNone(maybeText)) return Option.none<SongChart>()
-      const maybeTrack = pitchTrackOf(maybeText.value)
+      const maybeRead = yield* trackOf(videoId)
+      if (Option.isNone(maybeRead)) return Option.none<SongChart>()
+      const maybeTrack: Option.Option<PitchTrack> = maybeRead.value
       if (Option.isNone(maybeTrack)) {
         yield* Effect.logWarning(`The song's ${PITCH_FILE} is unreadable; it has no chart`, videoId)
         return Option.none<SongChart>()
