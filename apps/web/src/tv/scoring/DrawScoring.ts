@@ -7,9 +7,10 @@ import { LiveScoring } from "./LiveScoring.ts"
 import { drawStage } from "./stageCanvas.ts"
 
 /**
- * Draws the take on stage into the element: its note lanes, each mic's pitch
- * trace and running score (see `stageCanvas.ts`), every frame, from the take
- * `LiveScoring` scores and the `AudioEngine`'s song clock.
+ * Draws the take on stage into the element: its notes streaming past the
+ * sing line, each mic's pitch comet and running score (see
+ * `stageCanvas.ts`), every frame, from the take `LiveScoring` scores and
+ * the `AudioEngine`'s song clock.
  */
 export const DrawScoring = Mount.make(
   "DrawScoring",
