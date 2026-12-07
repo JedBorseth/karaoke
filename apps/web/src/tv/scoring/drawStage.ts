@@ -1,9 +1,7 @@
 import type { MicId } from "../../audio/MicSettings.ts"
 import type { SongPosition } from "../audio/AudioEngine.ts"
-import { medianOf, nextScale, renderSize } from "../visuals/scenes.ts"
-import { FlatStage } from "./flatStage.ts"
-import { Combo, fitCamera } from "./highwayGeometry.ts"
-import { HighwayScene, type StagePulse } from "./highwayScene.ts"
+import { Combo } from "./combo.ts"
+import { FlatStage, type StagePulse } from "./flatStage.ts"
 import { easeTowards } from "./stageGeometry.ts"
 import { formatScore, ratingColors } from "./stageStyle.ts"
 import type { TakeScoring } from "./takeScoring.ts"
@@ -11,31 +9,15 @@ import type { TakeScoring } from "./takeScoring.ts"
 /*
  * The singing stage's frame loop, run from requestAnimationFrame outside
  * the view (like the lyrics wipe). Each frame it draws the take on stage
- * at the song's second, on the 3D highway (`highwayScene.ts`), or flat (`flatStage.ts`)
- * on a TV without WebGL or once it has lost it, and writes the HUD: each
+ * at the song's second into `canvas[data-stage]` (`flatStage.ts`), and
+ * writes the HUD: each
  * mic's running score counting up in `[data-mic] [data-score]`, its latest
  * line rating in `[data-rating]` (popping in, in its color as `--rating`), and its run of notes hit in a row in
  * `[data-combo]` (with `data-hot` on the row from `HOT_COMBO` up).
- *
- * The view gives it:
- * - `canvas[data-track]`: the 3D highway's canvas, over the whole screen;
- * - `[data-aim]`: where on the screen the lanes go at the sing line;
- * - `canvas[data-flat]`: the flat stage's canvas, inside the aim.
- *
- * Like the visuals, the highway is drawn at most at 1920 × 1080, and smaller
- * (down to `MIN_TRACK_SCALE`) while frames come slower than about 50 a
- * second (`nextScale`).
  */
 
 /** A run of this many notes in a row sets the row on fire. */
 export const HOT_COMBO = 10
-/**
- * The smallest share of its full size the highway draws at when frames come
- * slow: smaller, its words and edges would blur (the visuals go lower).
- */
-const MIN_TRACK_SCALE = 0.6
-/** How often to look where the aim is on the screen, in milliseconds. */
-const AIM_EVERY_MS = 500
 
 interface Row {
   readonly mic: MicId
@@ -64,13 +46,8 @@ const findRows = (node: HTMLElement): ReadonlyArray<Row> =>
 /** What the combo reads on the HUD: nothing until there's a run worth calling one. */
 export const comboText = (combo: number): string => (combo >= 2 ? `${combo} combo` : "")
 
-type Drawer =
-  | { readonly _tag: "Track"; readonly scene: HighwayScene }
-  | { readonly _tag: "Flat"; readonly stage: FlatStage }
-  | { readonly _tag: "None" }
-
 /**
- * Starts drawing into `node` (which holds the canvases, the aim and the
+ * Starts drawing into `node` (which holds the stage's canvas and the
  * score rows); returns how to name the take to draw (its track id) and how
  * to stop. `pulseAt` is the song's beat as the visuals draw it, if they do.
  */
@@ -83,12 +60,8 @@ export const drawStage = (
   let trackId: string | null = null
   let frame = 0
   let lastFrame: number | undefined
-  let drawer: Drawer | undefined
+  let stage: FlatStage | null | undefined
   let drawingOf: TakeScoring | undefined
-  let aimedAt = Number.NEGATIVE_INFINITY
-  let aimKey = ""
-  let scale = 1
-  const gaps: Array<number> = []
   const combos = new Map<MicId, Combo>()
   const shownScores = new Map<MicId, number>()
   const shown = new WeakMap<HTMLElement, string>()
@@ -97,35 +70,6 @@ export const drawStage = (
     if (element === null || shown.get(element) === text) return
     shown.set(element, text)
     element.textContent = text
-  }
-
-  /** The 3D highway when the browser can draw it (and hasn't lost it), else the flat stage. */
-  const pickDrawer = (tryTrack: boolean): Drawer => {
-    const track = node.querySelector<HTMLCanvasElement>("canvas[data-track]")
-    if (track !== null && tryTrack) {
-      const scene = HighwayScene.create(track)
-      if (scene !== null) return { _tag: "Track", scene }
-    }
-    const flat = node.querySelector<HTMLCanvasElement>("canvas[data-flat]")
-    if (flat === null) return { _tag: "None" }
-    track?.setAttribute("data-off", "")
-    flat.setAttribute("data-on", "")
-    return { _tag: "Flat", stage: new FlatStage(flat) }
-  }
-
-  /** Points the camera so the lanes fill the aim, when the screen or the layout has moved. */
-  const aim = (scene: HighwayScene, performanceNow: number) => {
-    if (performanceNow - aimedAt < AIM_EVERY_MS) return
-    aimedAt = performanceNow
-    const box = node.querySelector<HTMLElement>("[data-aim]")?.getBoundingClientRect()
-    const view = { width: globalThis.innerWidth, height: globalThis.innerHeight }
-    if (box === undefined || box.height <= 0) return
-    const device = globalThis.devicePixelRatio || 1
-    const ratio = (renderSize(view.width * device, view.height * device).width / Math.max(1, view.width)) * scale
-    const key = [view.width, view.height, box.left, box.top, box.right, box.bottom, ratio].join()
-    if (key === aimKey) return
-    aimKey = key
-    scene.aim(view, fitCamera(view, box), ratio)
   }
 
   const writeHud = (drawing: TakeScoring | undefined, dt: number) => {
@@ -174,16 +118,6 @@ export const drawStage = (
     const gap = lastFrame === undefined ? 0 : performanceNow - lastFrame
     const dt = Math.min(0.1, Math.max(0, gap / 1000))
     lastFrame = performanceNow
-    // Each second, draw smaller if frames came slow, bigger once they come at 60.
-    if (gap > 0 && gap < 250) gaps.push(gap)
-    if (gaps.length >= 60) {
-      const next = Math.max(MIN_TRACK_SCALE, nextScale(scale, medianOf(gaps)))
-      gaps.length = 0
-      if (next !== scale) {
-        scale = next
-        aimedAt = Number.NEGATIVE_INFINITY
-      }
-    }
     const take = takeNow()
     // The song where it is now, not when the frame began: the callbacks before this one can take a while.
     const position = positionAt(performance.now())
@@ -208,34 +142,13 @@ export const drawStage = (
     }
     writeHud(drawing, dt)
 
-    drawer ??= pickDrawer(true)
-    if (drawer._tag === "Track" && drawer.scene.lost) {
-      drawer.scene.dispose()
-      drawer = pickDrawer(false)
+    if (stage === undefined) {
+      const canvas = node.querySelector<HTMLCanvasElement>("canvas[data-stage]")
+      stage = canvas === null ? null : new FlatStage(canvas)
     }
-    switch (drawer._tag) {
-      case "Track": {
-        aim(drawer.scene, performanceNow)
-        if (drawing === undefined) drawer.scene.clear()
-        else
-          drawer.scene.render({
-            take: drawing,
-            now: seconds,
-            clock: performanceNow / 1000,
-            dt,
-            pulse: pulseAt(performanceNow),
-            calm: calm?.matches === true
-          })
-        return
-      }
-      case "Flat": {
-        if (drawing === undefined) drawer.stage.clear()
-        else drawer.stage.render(drawing, seconds, performanceNow / 1000, dt)
-        return
-      }
-      case "None":
-        return
-    }
+    if (stage === null) return
+    if (drawing === undefined) stage.clear()
+    else stage.render(drawing, seconds, performanceNow / 1000, dt, pulseAt(performanceNow))
   }
 
   return {
@@ -245,7 +158,6 @@ export const drawStage = (
     },
     stop: () => {
       cancelAnimationFrame(frame)
-      if (drawer?._tag === "Track") drawer.scene.dispose()
     }
   }
 }
