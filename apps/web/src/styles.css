@@ -113,10 +113,25 @@ body {
 }
 
 /*
- * The singing stage (src/tv/scoring/stageCanvas.ts draws it): a dark band
- * behind the notes, so they read over the visuals without hiding them.
+ * The singing track (src/tv/scoring/trackScene.ts draws it in 3D): its
+ * canvas covers the screen, over the visuals and under everything else, so
+ * the runway can run off to the horizon behind the singer's strip and the
+ * lyrics. The flat stage, for a TV without WebGL, keeps a dark band.
  */
-.stage {
+.stage-track {
+  position: fixed;
+  inset: 0;
+  z-index: -5;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.stage-flat {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
   border-radius: 2rem;
   background: linear-gradient(
     to bottom,
@@ -125,6 +140,124 @@ body {
     rgb(6 6 14 / 0.5) 86%,
     rgb(6 6 14 / 0) 100%
   );
+}
+
+/* drawStage.ts turns the flat stage on (and the track off) without WebGL. */
+.stage-track[data-off],
+.stage-flat:not([data-on]) {
+  display: none;
+}
+
+/*
+ * The HUD either side of the track: mic 1 on the left and mic 2 on the
+ * right, like their sabers. drawStage.ts writes the score, the combo and
+ * the line's rating each frame, and marks a row data-hot on a long combo.
+ */
+.stage-hud {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.stage-hud-row {
+  --mic: #38bdf8;
+  display: flex;
+  min-width: 18rem;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.25rem;
+  padding: 1.25rem 1.75rem;
+  border-left: 3px solid var(--mic);
+  border-radius: 0 1.5rem 1.5rem 0;
+  background: linear-gradient(90deg, rgb(8 8 20 / 0.82), rgb(8 8 20 / 0.35));
+  box-shadow: -10px 0 30px -12px var(--mic);
+}
+
+.stage-hud-row[data-mic="mic2"] {
+  --mic: #ff4fa3;
+  align-items: flex-end;
+  text-align: right;
+  border-left: 0;
+  border-right: 3px solid var(--mic);
+  border-radius: 1.5rem 0 0 1.5rem;
+  background: linear-gradient(270deg, rgb(8 8 20 / 0.82), rgb(8 8 20 / 0.35));
+  box-shadow: 10px 0 30px -12px var(--mic);
+}
+
+.stage-hud-mic {
+  font-size: 1.25rem;
+  font-weight: 800;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--mic);
+}
+
+.stage-hud-score {
+  font-size: 4.5rem;
+  line-height: 1;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 0.4em color-mix(in oklab, var(--mic) 70%, transparent);
+}
+
+.stage-hud-combo {
+  min-height: 3rem;
+  font-size: 2.75rem;
+  line-height: 1.1;
+  font-weight: 900;
+  font-style: italic;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: white;
+  transform-origin: var(--combo-origin, left) center;
+  text-shadow: 0 0 0.35em color-mix(in oklab, var(--mic) 80%, transparent);
+}
+
+.stage-hud-row[data-mic="mic2"] .stage-hud-combo {
+  --combo-origin: right;
+}
+
+.stage-hud-row[data-hot] .stage-hud-combo {
+  background-image: linear-gradient(90deg, var(--color-spot), #ff7a18, var(--color-glow));
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 0.3em rgb(255 150 30 / 0.65));
+}
+
+/* Drawing flat (no WebGL), the stage needs its full width: the HUD sits in a row over it. */
+[data-stage="flat"] > .stage-hud {
+  position: static;
+  justify-content: flex-end;
+  gap: 1rem;
+  margin-bottom: 0.5rem;
+}
+
+[data-stage="flat"] .stage-hud-row {
+  min-width: 0;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 1rem;
+  padding: 0.25rem 1.5rem;
+}
+
+.stage-hud-rating {
+  min-height: 2.75rem;
+  font-size: 2.25rem;
+  line-height: 1.2;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+  color: var(--rating, var(--color-spot));
+  transform-origin: var(--combo-origin, left) center;
+  text-shadow: 0 0 0.4em color-mix(in oklab, var(--rating, var(--color-spot)) 60%, transparent);
+}
+
+.stage-hud-row[data-mic="mic2"] .stage-hud-rating {
+  --combo-origin: right;
 }
 
 /* The singer's name, and the open stage, in the stage's two lights. */
@@ -160,6 +293,23 @@ body {
  * color) on the panel every frame: it glows as the singer sings and
  * catches the kick on its edge. Without a show they stay at nothing.
  */
+/* The lyric bar's top edge is lit like the track's rails: mic 1's cyan into mic 2's pink. */
+.lyrics-panel {
+  position: relative;
+}
+
+.lyrics-panel::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 2rem;
+  right: 2rem;
+  height: 2px;
+  border-radius: 1px;
+  background: linear-gradient(90deg, transparent, #38bdf8 20%, #a78bfa 50%, #ff4fa3 80%, transparent);
+  opacity: 0.85;
+}
+
 .lyrics-panel {
   box-shadow: 0 0 calc(16px + var(--show-vocal, 0) * 56px) calc(var(--show-kick, 0) * 4px)
     color-mix(in oklab, var(--show-glow, transparent) calc(var(--show-vocal, 0) * 40%), transparent);

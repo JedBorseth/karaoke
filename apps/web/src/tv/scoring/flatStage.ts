@@ -1,10 +1,8 @@
 import { type Chart, isGolden, noteName, semitonesOff } from "@karaoke/dsp"
 import type { MicId } from "../../audio/MicSettings.ts"
-import type { SongPosition } from "../audio/AudioEngine.ts"
 import {
   across,
   beadsInWindow,
-  easeTowards,
   hueOfPlace,
   layoutWords,
   lineStartsInWindow,
@@ -15,13 +13,14 @@ import {
   windowAt,
   wordsInWindow
 } from "./stageGeometry.ts"
+import { micColors, ratingColors } from "./stageStyle.ts"
 import type { MicPart, TakeScoring } from "./takeScoring.ts"
 
 /*
- * The singing stage on the TV, drawn on a canvas from a
- * requestAnimationFrame loop outside the view (like the lyrics wipe). The
- * song streams right to left past a glowing sing line (`stageGeometry.ts`
- * places everything):
+ * The singing stage flat, for a TV that can't draw the 3D track
+ * (`trackScene.ts`) because it has no WebGL or lost it: drawn on a 2D
+ * canvas, the song streaming right to left past a glowing sing line
+ * (`stageGeometry.ts` places everything):
  *
  * - the notes to hit, as glass capsules on semitone lanes, tinted by pitch
  *   (golden notes in gold), filling with light as they are hit and
@@ -33,9 +32,6 @@ import type { MicPart, TakeScoring } from "./takeScoring.ts"
  *   it is sung;
  * - count-in beads rolling up to a line after a rest, and a line's rating
  *   floating up off the sing line once it's rated.
- *
- * Each mic's running score counts up in `[data-mic] [data-score]`, and its
- * latest rating shows in `[data-mic] [data-rating]`.
  */
 
 /** A gap in a trace longer than this breaks its line. */
@@ -49,40 +45,8 @@ const RATING_SECONDS = 1.6
 /** A note this much hit flares. */
 const FLARE_AT = 0.85
 
-export const micColors: Readonly<Record<MicId, string>> = { mic1: "#38bdf8", mic2: "#ff4fa3" }
-
-const ratingColors: Readonly<Record<string, string>> = {
-  "Perfect!": "#ffd60a",
-  Great: "#34d399",
-  Good: "#7dd3fc",
-  "Keep going": "#f5f5f5"
-}
-
 const GOLD = "#ffd60a"
 const FONT = "Inter, ui-sans-serif, system-ui, sans-serif"
-
-/** A score as the TV shows it: "8,450". */
-export const formatScore = (score: number): string => Math.round(score).toLocaleString("en-US")
-
-interface ScoreRow {
-  readonly mic: MicId
-  readonly score: HTMLElement | null
-  readonly rating: HTMLElement | null
-}
-
-const findRows = (node: HTMLElement): ReadonlyArray<ScoreRow> =>
-  Array.from(node.querySelectorAll<HTMLElement>("[data-mic]")).flatMap((row) => {
-    const mic = row.dataset.mic
-    return mic === "mic1" || mic === "mic2"
-      ? [
-          {
-            mic,
-            score: row.querySelector<HTMLElement>("[data-score]"),
-            rating: row.querySelector<HTMLElement>("[data-rating]")
-          }
-        ]
-      : []
-  })
 
 /** What the stage remembers from frame to frame. */
 interface StageMemory {
@@ -528,83 +492,47 @@ const drawFrame = (
   drawRatings(f, memory)
 }
 
-/**
- * Starts drawing into `node` (which holds a `canvas` and the score rows);
- * returns how to name the take to draw (its track id) and how to stop.
- */
-export const drawStage = (
-  node: HTMLElement,
-  takeNow: () => TakeScoring | undefined,
-  positionAt: (performanceNow: number) => SongPosition | undefined
-) => {
-  let trackId: string | null = null
-  let frame = 0
-  let lastFrame: number | undefined
-  let memory = newMemory()
-  let memoryOf: TakeScoring | undefined
-  const shownScores = new Map<MicId, number>()
-  const shown = new WeakMap<HTMLElement, string>()
-  const write = (element: HTMLElement | null, text: string) => {
-    if (element === null || shown.get(element) === text) return
-    shown.set(element, text)
-    element.textContent = text
+/** Draws takes flat on a 2D canvas, a frame at a time. */
+export class FlatStage {
+  readonly canvas: HTMLCanvasElement
+  private memory = newMemory()
+  private memoryOf: TakeScoring | undefined
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas
   }
 
-  const tick = (performanceNow: number) => {
-    frame = requestAnimationFrame(tick)
-    const dt = lastFrame === undefined ? 0 : Math.min(0.1, Math.max(0, (performanceNow - lastFrame) / 1000))
-    lastFrame = performanceNow
-    const clock = performanceNow / 1000
-    const canvas = node.querySelector("canvas")
-    const take = takeNow()
-    const position = positionAt(performanceNow)
-    const drawing = take !== undefined && take.key === trackId ? take : undefined
-    if (drawing !== memoryOf) {
-      memory = newMemory()
-      memoryOf = drawing
-      shownScores.clear()
+  /** Draws `take` at song second `now`; `clock` is the performance clock and `dt` the time since the last frame, in seconds. */
+  render(take: TakeScoring, now: number, clock: number, dt: number): void {
+    if (take !== this.memoryOf) {
+      this.memory = newMemory()
+      this.memoryOf = take
     }
-    // The view adds the score rows once the mics are checked, and may redraw them.
-    for (const row of findRows(node)) {
-      const part = drawing?.part(row.mic)
-      const target = part?.scorer.score() ?? 0
-      const score = easeTowards(shownScores.get(row.mic) ?? 0, target, dt)
-      shownScores.set(row.mic, score)
-      write(row.score, formatScore(score))
-      write(row.rating, part?.rating ?? "")
-    }
-    for (const part of drawing?.parts ?? []) {
-      const seen = memory.ratings.get(part.mic)
+    for (const part of take.parts) {
+      const seen = this.memory.ratings.get(part.mic)
       if (part.rating !== undefined && part.rating !== seen?.text) {
-        memory.ratings.set(part.mic, { text: part.rating, at: clock })
+        this.memory.ratings.set(part.mic, { text: part.rating, at: clock })
       } else if (part.rating === undefined && seen !== undefined && clock - seen.at > RATING_SECONDS) {
-        memory.ratings.delete(part.mic)
+        this.memory.ratings.delete(part.mic)
       }
     }
-    if (canvas === null) return
-    const ratio = globalThis.devicePixelRatio || 1
-    const width = Math.max(1, Math.round(canvas.clientWidth * ratio))
-    const height = Math.max(1, Math.round(canvas.clientHeight * ratio))
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width
-      canvas.height = height
-    }
-    const ctx = canvas.getContext("2d")
-    if (ctx === null) return
-    if (drawing === undefined) {
-      ctx.clearRect(0, 0, width, height)
-      return
-    }
-    // Counting in, the stage waits at the song's start.
-    const seconds = position !== undefined && position.trackId === trackId ? position.seconds : 0
-    drawFrame(ctx, drawing, seconds, width, height, clock, dt, memory)
+    const ctx = this.size()
+    if (ctx !== null) drawFrame(ctx, take, now, this.canvas.width, this.canvas.height, clock, dt, this.memory)
   }
 
-  return {
-    update: (next: string) => {
-      trackId = next
-      if (frame === 0) frame = requestAnimationFrame(tick)
-    },
-    stop: () => cancelAnimationFrame(frame)
+  clear(): void {
+    this.size()?.clearRect(0, 0, this.canvas.width, this.canvas.height)
+  }
+
+  /** Matches the canvas to its size on screen, and answers its context. */
+  private size(): CanvasRenderingContext2D | null {
+    const ratio = globalThis.devicePixelRatio || 1
+    const width = Math.max(1, Math.round(this.canvas.clientWidth * ratio))
+    const height = Math.max(1, Math.round(this.canvas.clientHeight * ratio))
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width
+      this.canvas.height = height
+    }
+    return this.canvas.getContext("2d")
   }
 }

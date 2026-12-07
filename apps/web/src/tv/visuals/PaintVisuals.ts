@@ -6,6 +6,7 @@ import { type Choreography, choreographyOf, type Frame, frameAt } from "../show/
 import { cuesOf } from "../show/cues.ts"
 import { makeLiveCues } from "../show/live.ts"
 import { pictureAt } from "../show/picture.ts"
+import { ShowPulse } from "../show/ShowPulse.ts"
 import { SongShows } from "../show/SongShows.ts"
 import { loadCoverPixels } from "./coverPixels.ts"
 import { mountVisuals } from "./engine.ts"
@@ -43,7 +44,9 @@ const cssColor = ([red, green, blue]: Rgb) =>
  * the stage's own colors; `seed` names the performance, so each gets its
  * own scenes; `videoId` is the song, null for none. The WebGL work lives
  * in `engine.ts`; this connects it to the element's lifetime, its args,
- * the song's clock, its show and its video.
+ * the song's clock, its show and its video. Each frame of the show goes
+ * to `ShowPulse` too, when the TV has one, for the singing track to pulse
+ * with.
  */
 export const PaintVisuals = Mount.make(
   "PaintVisuals",
@@ -59,6 +62,7 @@ export const PaintVisuals = Mount.make(
     Effect.gen(function* () {
       const engine = yield* AudioEngine
       const shows = yield* SongShows
+      const pulse = yield* Effect.serviceOption(ShowPulse)
       const visuals = yield* Effect.acquireRelease(
         Effect.sync(() => mountVisuals(node)),
         (visuals) => Effect.sync(visuals.dispose)
@@ -131,6 +135,7 @@ export const PaintVisuals = Mount.make(
             frame = live.next(bins, ear.context.sampleRate, now / 1000)
           }
         }
+        if (Option.isSome(pulse)) pulse.value.publish(frame, now)
         if (frame === null) {
           player.rest()
           return null

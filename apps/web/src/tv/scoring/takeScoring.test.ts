@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import type { Chart } from "@karaoke/dsp"
 import type { MicId } from "../../audio/MicSettings.ts"
-import { formatScore } from "./stageCanvas.ts"
+import { formatScore } from "./stageStyle.ts"
 import { micDelaySeconds, PitchTrace, SCORER_HEADROOM_SECONDS, TakeScoring } from "./takeScoring.ts"
 
 /** Four notes over two lines, the last one golden. */
