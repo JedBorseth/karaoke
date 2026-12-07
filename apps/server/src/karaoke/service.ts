@@ -1,7 +1,7 @@
 // Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
 
 import { fileURLToPath } from "node:url"
-import type { PrepStatus, QueueEntry } from "@karaoke/api"
+import type { PrepStatus, QueueEntry, Show, SongId } from "@karaoke/api"
 import {
   Array as Arr,
   Config,
@@ -22,6 +22,9 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { AudioStore } from "../audio/audioStore.ts"
 import { queueVideoIds } from "../audio/queuePrefetch.ts"
 import { Queue } from "../Queue.ts"
+import { AnalysisJson, keptAnalysis, SHOW_FILE, showText } from "../show/analysis.ts"
+import { composeShow } from "../show/compose.ts"
+import { ShowRunnerArgsJson } from "../show/runnerArgs.ts"
 import { type KaraokePart, makeKaraokeCache, type TrackFile } from "./cache.ts"
 import type { SongChart } from "./chart.ts"
 import { ChartLyrics, makeChartStore } from "./charts.ts"
@@ -42,11 +45,19 @@ import {
   pickDevice
 } from "./device.ts"
 import { KaraokeJobs, KILL_GRACE } from "./jobs.ts"
-import { ALIGN_MODEL, checkAlignModel, checkModel, KARAOKE_MODEL } from "./model.ts"
+import {
+  ALIGN_MODEL,
+  BEATS_MODEL,
+  checkAlignModel,
+  checkModel,
+  checkShowModels,
+  KARAOKE_MODEL,
+  STEMS_MODEL
+} from "./model.ts"
 import { RunnerArgsJson } from "./runnerArgs.ts"
 import {
   initialState,
-  nextSong,
+  nextJob,
   type PrepState,
   progressOf,
   sameStatuses,
@@ -62,7 +73,9 @@ import {
  * queue drives it: its songs download ahead (the prefetcher), and as each
  * one lands (`afterDownload`), one worker separates them in queue order, one
  * song at a time, on the GPU when there is one, and charts each one's
- * melody and word timing (`charts.ts`). Every change to a queued
+ * melody and word timing (`charts.ts`). Between songs it works out each
+ * separated song's show (`../show/`), the TV's visuals' cues, in the same
+ * queue order, so the next song up has one first. Every change to a queued
  * song's prep status is pushed to `statuses`; the session (`Session.ts`)
  * sends it with the queue on `GET /queue/events`, and holds a song's turn
  * until its backing track is ready.
@@ -106,6 +119,8 @@ export class KaraokePrep extends Context.Service<
     readonly file: (videoId: string, part: KaraokePart) => Effect.Effect<Option.Option<TrackFile>>
     /** A made track's chart, in the song's own key, when the song has one. */
     readonly chart: (videoId: string) => Effect.Effect<Option.Option<SongChart>>
+    /** A made track's show, when it has one (`../show/`). */
+    readonly show: (videoId: SongId) => Effect.Effect<Option.Option<Show>>
   }
 >()("karaoke/KaraokePrep") {
   /** No separation: no statuses and no tracks, and the queue as it is. For tests and in-process servers. */
@@ -116,7 +131,8 @@ export class KaraokePrep extends Context.Service<
       afterDownload: () => Effect.void,
       downloadFailed: () => Effect.void,
       file: () => Effect.succeedNone,
-      chart: () => Effect.succeedNone
+      chart: () => Effect.succeedNone,
+      show: () => Effect.succeedNone
     })
   )
 }
@@ -126,6 +142,8 @@ class SeparationError extends Schema.TaggedError<SeparationError>()("SeparationE
 }) {}
 
 const encodeRunnerArgs = Schema.encodeSync(RunnerArgsJson)
+const encodeShowRunnerArgs = Schema.encodeSync(ShowRunnerArgsJson)
+const decodeAnalysis = Schema.decodeUnknownEffect(AnalysisJson)
 
 /** `known` with each fact's song added or dropped by `has`. */
 const refreshed = <F extends { readonly videoId: string }>(
@@ -180,6 +198,16 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
     const alignModelPath = path.resolve(
       yield* Config.String("KARAOKE_ALIGN_MODEL_PATH").pipe(
         Config.withDefault(path.join(dataDir, "models", ALIGN_MODEL.fileName))
+      )
+    )
+    const stemsModelPath = path.resolve(
+      yield* Config.String("KARAOKE_STEMS_MODEL_PATH").pipe(
+        Config.withDefault(path.join(dataDir, "models", STEMS_MODEL.fileName))
+      )
+    )
+    const beatsModelPath = path.resolve(
+      yield* Config.String("KARAOKE_BEATS_MODEL_PATH").pipe(
+        Config.withDefault(path.join(dataDir, "models", BEATS_MODEL.fileName))
       )
     )
     const maxBytes = yield* Config.Number("KARAOKE_CACHE_MAX_BYTES").pipe(
@@ -275,6 +303,26 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
       }
     })
 
+    /** The show's models, when both are there; looked for again as the model is. */
+    let showModels: { readonly stems: string; readonly beats: string } | undefined
+    let showModelsCheckedAt = Number.NEGATIVE_INFINITY
+    let showModelsMissingLogged = false
+    const refreshShowModels = Effect.gen(function* () {
+      if (showModels !== undefined || Date.now() - showModelsCheckedAt < MODEL_RETRY_MS) return
+      showModelsCheckedAt = Date.now()
+      const checked = yield* Effect.result(checkShowModels(fs, { stems: stemsModelPath, beats: beatsModelPath }))
+      if (checked._tag === "Success") {
+        showModels = checked.success
+        yield* Effect.logInfo("The show's models found", checked.success)
+      } else if (!showModelsMissingLogged) {
+        showModelsMissingLogged = true
+        yield* Effect.logWarning(`${checked.failure.message}. Songs get no show; the TV's visuals follow the sound`)
+      }
+    })
+
+    const hasShow = (videoId: string) =>
+      Effect.map(cache.readText(videoId, SHOW_FILE), (text) => Option.isSome(Option.flatMap(text, keptAnalysis)))
+
     const onQueue = (videoIds: ReadonlyArray<string>) =>
       Effect.gen(function* () {
         const known = yield* SubscriptionRef.get(state)
@@ -284,16 +332,19 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
           Effect.all({
             videoId: Effect.succeed(videoId),
             isReady: cache.isReady(videoId),
-            isStored: store.isStored(videoId)
+            isStored: store.isStored(videoId),
+            isShown: hasShow(videoId)
           })
         )
         yield* update((s) => ({
           ...s,
           queue: videoIds,
           ready: refreshed(s.ready, facts, (f) => f.isReady),
-          stored: refreshed(s.stored, facts, (f) => f.isStored)
+          stored: refreshed(s.stored, facts, (f) => f.isStored),
+          shown: refreshed(s.shown, facts, (f) => f.isShown)
         }))
         yield* refreshModel
+        yield* refreshShowModels
         yield* signal
       })
 
@@ -435,14 +486,23 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
             videoId
           )
         }
-        yield* update((s) => ({ ...s, ready: new Set([...s.ready, videoId]) }))
+        // A new track's folder has no show yet.
+        yield* update((s) => ({
+          ...s,
+          ready: new Set([...s.ready, videoId]),
+          shown: new Set(Arr.filter([...s.shown], (id) => id !== videoId))
+        }))
         yield* Effect.logInfo(
           `Separated the vocals in ${Math.round((Date.now() - started) / 1000)} s on ${used}`,
           videoId
         )
         const { queue: queued } = yield* SubscriptionRef.get(state)
         const evicted = yield* cache.evict(new Set(queued))
-        yield* update((s) => ({ ...s, ready: new Set(Arr.filter([...s.ready], (id) => !evicted.includes(id))) }))
+        yield* update((s) => ({
+          ...s,
+          ready: new Set(Arr.filter([...s.ready], (id) => !evicted.includes(id))),
+          shown: new Set(Arr.filter([...s.shown], (id) => !evicted.includes(id)))
+        }))
       }).pipe(
         Effect.catch((error) =>
           Effect.gen(function* () {
@@ -471,14 +531,107 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         Effect.withSpan("KaraokePrep.separate", { attributes: { videoId } })
       )
 
+    // SHOWS
+
+    /** Runs the show runner in its own process at the lowest priority; answers the analysis and the device it used. */
+    const runShow = (models: { readonly stems: string; readonly beats: string }, song: string) =>
+      Effect.gen(function* () {
+        const runner = fileURLToPath(new URL("../show/runner.ts", import.meta.url))
+        const args = encodeShowRunnerArgs({
+          stemsModel: models.stems,
+          beatsModel: models.beats,
+          song,
+          ffmpeg,
+          device,
+          threads,
+          maxSeconds: MAX_SECONDS
+        })
+        const handle = yield* spawner.spawn(
+          ChildProcess.make("nice", ["-n", "19", process.execPath, runner, args], {
+            env: runnerEnv,
+            extendEnv: true,
+            // Stopped with the server, as the separation runner is.
+            forceKillAfter: KILL_GRACE
+          })
+        )
+        const log: Array<string> = []
+        let used = deviceLabel(device)
+        const onLine = (line: string) =>
+          Effect.sync(() => {
+            if (line.startsWith("device ")) used = line.slice("device ".length).trim()
+            else if (!line.startsWith("progress ") && line.trim() !== "") {
+              log.push(line)
+              if (log.length > LOG_LINES) log.shift()
+            }
+          })
+        const [, output, exitCode] = yield* Effect.all(
+          [
+            handle.stderr.pipe(Stream.decodeText(), Stream.splitLines, Stream.runForEach(onLine)),
+            handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
+            handle.exitCode
+          ],
+          { concurrency: "unbounded" }
+        )
+        if (exitCode !== 0) {
+          return yield* new SeparationError({
+            message: `Working out the show failed (exit ${exitCode}): ${log.join("\n").trim().slice(-300)}`
+          })
+        }
+        const analysis = yield* decodeAnalysis(output).pipe(
+          Effect.mapError(() => new SeparationError({ message: "The show runner answered no show" }))
+        )
+        return { analysis, used }
+      }).pipe(
+        Effect.scoped,
+        Effect.catchTag("PlatformError", (error) => Effect.fail(new SeparationError({ message: error.message }))),
+        Effect.timeoutOrElse({
+          duration: RUN_TIMEOUT,
+          orElse: () => Effect.fail(new SeparationError({ message: "Working out the show took too long" }))
+        })
+      )
+
+    const makeShow = (videoId: string, models: { readonly stems: string; readonly beats: string }) =>
+      Effect.gen(function* () {
+        const started = Date.now()
+        const song = yield* store
+          .ensure(videoId)
+          .pipe(
+            Effect.mapError((error) => new SeparationError({ message: `The song's audio is gone: ${error.message}` }))
+          )
+        const { analysis, used } = yield* jobs.run(Effect.andThen(roomToRun, runShow(models, song)))
+        yield* cache
+          .writeText(videoId, SHOW_FILE, showText(analysis, used, Date.now()))
+          .pipe(Effect.mapError((message) => new SeparationError({ message })))
+        yield* update((s) => ({ ...s, shown: new Set([...s.shown, videoId]) }))
+        yield* Effect.logInfo(
+          `Worked out the show (${analysis.beats.length} beats, ${analysis.hits.length} hits) in ${Math.round((Date.now() - started) / 1000)} s on ${used}`,
+          videoId
+        )
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.andThen(
+            Effect.logWarning("Working out the show failed", videoId, error.message),
+            update((s) => ({ ...s, showFailures: new Map([...s.showFailures, [videoId, Date.now()]]) }))
+          )
+        ),
+        Effect.withSpan("KaraokePrep.show", { attributes: { videoId } })
+      )
+
     const work = Effect.gen(function* () {
       const current = yield* SubscriptionRef.get(state)
-      const maybeSong = nextSong(current, Date.now())
-      if (Option.isNone(maybeSong) || current.model._tag !== "Ready") {
+      yield* refreshShowModels
+      const models = showModels
+      const maybeJob = nextJob(current, Date.now(), models !== undefined)
+      if (Option.isNone(maybeJob)) {
         yield* EffectQueue.take(wake)
         return
       }
-      yield* separate(maybeSong.value, current.model.path)
+      const job = maybeJob.value
+      if (job._tag === "Show" && models !== undefined) {
+        yield* makeShow(job.videoId, models)
+      } else if (job._tag === "Separate" && current.model._tag === "Ready") {
+        yield* separate(job.videoId, current.model.path)
+      }
     })
 
     yield* Effect.forkScoped(Effect.forever(work))
@@ -528,7 +681,16 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
             : s
         ),
       file: (videoId, part) => cache.file(videoId, part),
-      chart: charts.chart
+      chart: charts.chart,
+      show: (videoId) =>
+        Effect.gen(function* () {
+          const analysis = Option.flatMap(yield* cache.readText(videoId, SHOW_FILE), keptAnalysis)
+          if (Option.isNone(analysis)) return Option.none<Show>()
+          const chart = yield* charts.chart(videoId)
+          const lines = Option.match(chart, { onNone: () => [], onSome: (c) => c.lines })
+          const title = yield* lyrics.title(videoId)
+          return Option.some(composeShow(videoId, analysis.value, lines, Option.getOrUndefined(title)))
+        })
     })
   })
 )

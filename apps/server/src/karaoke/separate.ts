@@ -7,7 +7,7 @@ import { framesOf, type Stft } from "./stft.ts"
  * `apply_model` does it (`shifts=0`, `overlap=0.25`): the model only reads
  * 7.8 seconds at a time, so the song goes in chunks that overlap by a
  * quarter, each padded out to a whole chunk with the audio around it, and
- * the chunks' vocals are blended back together with triangular weights,
+ * the chunks' sources are blended back together with triangular weights,
  * heaviest in each chunk's middle.
  */
 
@@ -17,11 +17,11 @@ export const CHUNK = Math.floor(7.8 * SAMPLE_RATE)
 const OVERLAP = 0.25
 export const STRIDE = Math.floor((1 - OVERLAP) * CHUNK)
 
-/** The model's two outputs for one chunk's vocals. */
+/** The model's two outputs for one chunk, for each source it answers. */
 export interface ModelOutput {
-  /** The spectral branch: `[4, BINS, frames]`, as the STFT's layout. */
+  /** The spectral branch: `[sources × 4, BINS, frames]`, as the STFT's layout. */
   readonly spectrogram: Float32Array
-  /** The time branch: `[2, CHUNK]`, the left channel then the right. */
+  /** The time branch: `[sources × 2, CHUNK]`, each source's left channel then its right. */
   readonly wave: Float32Array
 }
 
@@ -44,20 +44,31 @@ export const weightAt = (i: number): number => {
   return i < half ? (i + 1) / half : (CHUNK - i) / half
 }
 
+/** One source's stereo audio, as long as the song. */
+export interface Stereo {
+  readonly left: Float32Array
+  readonly right: Float32Array
+}
+
 /**
- * The vocals of a stereo song, `left` and `right`, the same length as it.
- * `onChunk` hears after each chunk, with how many are done and how many
- * there are.
+ * The `sources` a model separates out of a stereo song, each the same
+ * length as the song, in the model's order: its outputs hold every
+ * source's spectrogram, `[sources × 4, BINS, frames]`, and time branch,
+ * `[sources × 2, CHUNK]`. `onChunk` hears after each chunk, with how many
+ * are done and how many there are.
  */
-export const separateVocals = async (
-  song: { readonly left: Float32Array; readonly right: Float32Array },
+export const separate = async (
+  song: Stereo,
   stft: Stft,
   runModel: RunModel,
+  sources: number,
   onChunk: (done: number, total: number) => void = () => {}
-): Promise<{ left: Float32Array; right: Float32Array }> => {
+): Promise<Array<Stereo>> => {
   const length = song.left.length
-  const left = new Float32Array(length)
-  const right = new Float32Array(length)
+  const outputs = Array.from({ length: sources }, () => ({
+    left: new Float32Array(length),
+    right: new Float32Array(length)
+  }))
   const weights = new Float32Array(length)
   const starts = chunkStarts(length)
   const frames = framesOf(CHUNK)
@@ -78,21 +89,47 @@ export const separateVocals = async (
     wave.set(input[0], 0)
     wave.set(input[1], CHUNK)
     const output = await runModel(wave, stft.forward(input), frames)
-    const [spectralLeft, spectralRight] = stft.inverse(output.spectrogram, 2, CHUNK)
+    const spectral = stft.inverse(output.spectrogram, 2 * sources, CHUNK)
+    for (const [s, out] of outputs.entries()) {
+      const spectralLeft = spectral[2 * s]
+      const spectralRight = spectral[2 * s + 1]
+      const leftWave = 2 * s * CHUNK
+      const rightWave = (2 * s + 1) * CHUNK
+      for (let i = 0; i < chunkLength; i++) {
+        const at = lead + i
+        const weight = weightAt(i)
+        out.left[start + i] =
+          (out.left[start + i] ?? 0) + weight * ((spectralLeft?.[at] ?? 0) + (output.wave[leftWave + at] ?? 0))
+        out.right[start + i] =
+          (out.right[start + i] ?? 0) + weight * ((spectralRight?.[at] ?? 0) + (output.wave[rightWave + at] ?? 0))
+      }
+    }
     for (let i = 0; i < chunkLength; i++) {
-      const at = lead + i
-      const weight = weightAt(i)
-      left[start + i] = (left[start + i] ?? 0) + weight * ((spectralLeft?.[at] ?? 0) + (output.wave[at] ?? 0))
-      right[start + i] =
-        (right[start + i] ?? 0) + weight * ((spectralRight?.[at] ?? 0) + (output.wave[CHUNK + at] ?? 0))
-      weights[start + i] = (weights[start + i] ?? 0) + weight
+      weights[start + i] = (weights[start + i] ?? 0) + weightAt(i)
     }
     onChunk(index + 1, starts.length)
   }
-  for (let i = 0; i < length; i++) {
-    const weight = weights[i] ?? 1
-    left[i] = (left[i] ?? 0) / weight
-    right[i] = (right[i] ?? 0) / weight
+  for (const out of outputs) {
+    for (let i = 0; i < length; i++) {
+      const weight = weights[i] ?? 1
+      out.left[i] = (out.left[i] ?? 0) / weight
+      out.right[i] = (out.right[i] ?? 0) / weight
+    }
   }
-  return { left, right }
+  return outputs
+}
+
+/**
+ * The vocals of a stereo song, `left` and `right`, the same length as it,
+ * from a model that answers the vocals alone.
+ */
+export const separateVocals = async (
+  song: Stereo,
+  stft: Stft,
+  runModel: RunModel,
+  onChunk: (done: number, total: number) => void = () => {}
+): Promise<Stereo> => {
+  const [vocals] = await separate(song, stft, runModel, 1, onChunk)
+  if (vocals === undefined) throw new Error("No vocals came out")
+  return vocals
 }

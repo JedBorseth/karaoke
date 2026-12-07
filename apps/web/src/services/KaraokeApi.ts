@@ -18,6 +18,8 @@ import {
   type QueueState,
   type RecordedTake,
   type SessionState,
+  type Show,
+  type ShowNotReady,
   type Song,
   type SongId,
   type SongNotFound,
@@ -77,6 +79,8 @@ export class KaraokeApi extends Context.Service<
      * notes moved by `keyShift` semitones (default 0).
      */
     readonly chart: (videoId: SongId, keyShift?: number) => Effect.Effect<Chart, KaraokeTrackNotReady | ApiUnavailable>
+    /** What the TV's visuals are cued from, once the server has worked it out (after the backing track). */
+    readonly show: (videoId: SongId) => Effect.Effect<Show, ShowNotReady | ApiUnavailable>
     /** Keeps a take's scores in the score book, once its results show. */
     readonly recordScores: (scores: TakeScores) => Effect.Effect<RecordedTake, TakeNotFinished | ApiUnavailable>
     /** The high scores on connect and after every take kept. Reconnects on its own. */
@@ -150,6 +154,7 @@ export class KaraokeApi extends Context.Service<
           client.karaoke
             .chart({ params: { videoId }, query: keyShift === 0 ? {} : { keyShift } })
             .pipe(Effect.catchTags(transport)),
+        show: (videoId) => client.karaoke.show({ params: { videoId } }).pipe(Effect.catchTags(transport)),
         recordScores: (payload) =>
           client.scores.record({ payload }).pipe(
             Effect.retry({

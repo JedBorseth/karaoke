@@ -30,6 +30,7 @@ import { qrPath } from "./QrCode.ts"
 import { StageDirector } from "./StagePlayback.ts"
 import { LiveScoring } from "./scoring/LiveScoring.ts"
 import { OpenScoringMics, RecordTakeScores } from "./scoring/TvScoring.ts"
+import { SongShows } from "./show/SongShows.ts"
 import {
   countdownSeconds,
   idleLyric,
@@ -676,6 +677,7 @@ describe("TvShell MicInput wiring from AudioEngine", () => {
           Layer.merge(SongLyrics.toLayer(() => Effect.fail("NotFound" as const))),
           Layer.merge(SongChart.toLayer(() => Effect.fail("NotReady" as const))),
           Layer.merge(SendPlayerReport.toLayer(() => Effect.void)),
+          Layer.merge(SongShows.layerNone),
           Layer.provideMerge(KeyValueStore.layerMemory),
           Layer.provideMerge(TestHost.layer())
         )

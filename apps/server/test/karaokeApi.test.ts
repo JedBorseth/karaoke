@@ -22,6 +22,8 @@ import { withPrep } from "../src/karaoke/status.ts"
 import { Party } from "../src/party/Party.ts"
 import { Queue } from "../src/Queue.ts"
 import { Session } from "../src/session/Session.ts"
+import type { ShowAnalysis } from "../src/show/analysis.ts"
+import { composeShow } from "../src/show/compose.ts"
 
 const READY = SongId.make("BSTsnWoslP4")
 const SEPARATING = SongId.make("mM3Vmn4pdog")
@@ -54,6 +56,31 @@ const readyChart: SongChart = {
       firstNote: 0,
       noteCount: 2
     }
+  ]
+}
+
+/** The ready song's show analysis: four seconds, a beat every half second, two kicks. */
+const readyAnalysis: ShowAnalysis = {
+  duration: 4,
+  beats: [0.5, 1, 1.5, 2, 2.5, 3, 3.5],
+  downbeats: [0.5, 2.5],
+  frameRate: 2,
+  envelopes: {
+    mix: "AICAgICAgIA=",
+    drums: "AICAgICAgIA=",
+    kick: "AP8A/wD/AP8=",
+    snare: "AAAAAAAAAAA=",
+    hat: "AAAAAAAAAAA=",
+    bass: "AEBAQEBAQEA=",
+    other: "AEBAQEBAQEA=",
+    vocals: "AAD//wAAAAA=",
+    brightness: "gICAgICAgIA="
+  },
+  chromaRate: 1,
+  chroma: "/wAAAAAAAAAAAAAA/wAAAAAAAAAAAAAA/wAAAAAAAAAAAAAA/wAAAAAAAAAAAAAA",
+  hits: [
+    { at: 0.5, kind: "Kick", strength: 1 },
+    { at: 2.5, kind: "Kick", strength: 0.8 }
   ]
 }
 
@@ -90,7 +117,11 @@ const FakePrepLayer = Layer.effect(KaraokePrep)(
               })
             : Option.none()
         ),
-      chart: (videoId) => Effect.succeed(videoId === READY ? Option.some(readyChart) : Option.none())
+      chart: (videoId) => Effect.succeed(videoId === READY ? Option.some(readyChart) : Option.none()),
+      show: (videoId) =>
+        Effect.succeed(
+          videoId === READY ? Option.some(composeShow(videoId, readyAnalysis, readyChart.lines)) : Option.none()
+        )
     })
   })
 )
@@ -211,6 +242,30 @@ layer(TestLayer)("GET /karaoke/:videoId/chart", (it) => {
       const client = yield* makeClient
       const error = yield* Effect.flip(client.karaoke.chart({ params: { videoId: SEPARATING }, query: {} }))
       assert.strictEqual(error._tag, "KaraokeTrackNotReady")
+    })
+  )
+})
+
+layer(TestLayer)("GET /karaoke/:videoId/show", (it) => {
+  it.effect("answers a ready song's show: its analysis, with sections end to end", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const show = yield* client.karaoke.show({ params: { videoId: READY } })
+      assert.strictEqual(show.videoId, READY)
+      assert.deepStrictEqual(show.beats, readyAnalysis.beats)
+      assert.deepStrictEqual(show.hits, readyAnalysis.hits)
+      assert.deepStrictEqual(show.envelopes, readyAnalysis.envelopes)
+      assert.strictEqual(show.tempo, 120)
+      assert.strictEqual(show.sections[0]?.start, 0)
+      assert.strictEqual(show.sections.at(-1)?.end, 4)
+    })
+  )
+
+  it.effect("answers ShowNotReady (404) until the song has a show", () =>
+    Effect.gen(function* () {
+      const client = yield* makeClient
+      const error = yield* Effect.flip(client.karaoke.show({ params: { videoId: SEPARATING } }))
+      assert.strictEqual(error._tag, "ShowNotReady")
     })
   )
 })

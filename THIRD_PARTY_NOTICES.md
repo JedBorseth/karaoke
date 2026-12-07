@@ -70,6 +70,18 @@ trained weights. The export downloads Demucs and its `htdemucs_ft` weights into
 a scratch environment when run; neither is included in this repository, and the
 exported ONNX model is not committed.
 
+## Beat This!
+
+The show model export (`scripts/export-show-models.sh` and
+`scripts/karaoke/export_beats.py`) uses [Beat This!](https://github.com/CPJKU/beat_this),
+the beat and downbeat tracker of the Institute of Computational Perception,
+Johannes Kepler University Linz, licensed under the MIT License (Copyright (c)
+2024 Institute of Computational Perception, JKU Linz) for both its code and its
+`final0` weights. The export downloads them into a scratch environment when
+run; they are not included in this repository, and the exported ONNX model is
+not committed. The same export also writes HT-Demucs with all four of its
+stems (`htdemucs`, under Demucs's MIT License above).
+
 ## wav2vec 2.0
 
 The lyrics alignment model export (`scripts/export-align-model.sh` and

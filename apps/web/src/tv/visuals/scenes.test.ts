@@ -1,27 +1,37 @@
 import { assert, describe, it } from "@effect/vitest"
 import { calmMusic, FBM_SIDE, fbmPixels, SPECTRUM_BANDS, writeCalmSpectrum } from "./noise.ts"
-import { easeColor, MAX_RENDER_PIXELS, renderSize, SCENES, sceneFor, seedValue } from "./scenes.ts"
+import {
+  easeColor,
+  IDLE_SCENES,
+  MAX_RENDER_PIXELS,
+  MIN_SCALE,
+  medianOf,
+  nextScale,
+  renderSize,
+  sceneFor,
+  seedValue
+} from "./scenes.ts"
 
 describe("renderSize", () => {
   it("draws a 4K screen no bigger than the cap, in its own shape", () => {
     const { width, height } = renderSize(3840, 2160)
     assert.isAtMost(width * height, MAX_RENDER_PIXELS)
     assert.closeTo(width / height, 16 / 9, 0.01)
-    assert.deepStrictEqual(renderSize(1920, 1080), { width: 640, height: 360 })
+    assert.deepStrictEqual(renderSize(3840, 2160), { width: 1920, height: 1080 })
   })
 
   it("draws a small box at its own size, and an empty one at a pixel", () => {
-    assert.deepStrictEqual(renderSize(320, 200), { width: 320, height: 200 })
+    assert.deepStrictEqual(renderSize(1280, 720), { width: 1280, height: 720 })
     assert.deepStrictEqual(renderSize(0, 0), { width: 1, height: 1 })
     assert.deepStrictEqual(renderSize(Number.NaN, 100), { width: 1, height: 1 })
   })
 })
 
 describe("sceneFor", () => {
-  it("gives a song the same scene every time, and uses every scene", () => {
+  it("gives a song the same scene every time, and uses every idle scene", () => {
     assert.strictEqual(sceneFor("entry-1"), sceneFor("entry-1"))
     const seen = new Set(Array.from({ length: 40 }, (_, i) => sceneFor(`entry-${i}`)))
-    assert.deepStrictEqual([...seen].sort(), [...SCENES].sort())
+    assert.deepStrictEqual([...seen].sort(), [...IDLE_SCENES].sort())
   })
 
   it("seeds between 0 and 1", () => {
@@ -30,6 +40,26 @@ describe("sceneFor", () => {
       assert.isTrue(value >= 0 && value < 1, `${seed}: ${value}`)
     }
     assert.notStrictEqual(seedValue("e1"), seedValue("e2"))
+  })
+})
+
+describe("nextScale", () => {
+  it("draws smaller while frames come slow, never below the floor, and bigger again at 60", () => {
+    assert.closeTo(nextScale(1, 33), 0.85, 1e-9)
+    assert.strictEqual(nextScale(MIN_SCALE, 50), MIN_SCALE)
+    assert.strictEqual(nextScale(0.8, 18.5), 0.8)
+    assert.closeTo(nextScale(0.8, 16.7), 0.84, 1e-9)
+    assert.strictEqual(nextScale(1, 16.7), 1)
+  })
+})
+
+describe("medianOf", () => {
+  it("takes the middle, so one long hitch doesn't drag a second of 60 fps down", () => {
+    assert.strictEqual(medianOf([]), 0)
+    assert.strictEqual(medianOf([16.7, 400, 16.6]), 16.7)
+    assert.strictEqual(medianOf([1, 2, 3, 4]), 2.5)
+    const second = [...Array.from({ length: 57 }, () => 16.7), 240, 240, 240]
+    assert.strictEqual(nextScale(1, medianOf(second)), 1)
   })
 })
 

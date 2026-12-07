@@ -118,3 +118,40 @@ exact hash. Scratch space is about 2 GB, the download 360 MB, and the
 output `377,826,537` bytes (fp32, so the runner's CPU fallback can run it).
 On Linux x86_64 with the pinned versions its SHA-256 was
 `86f775619cbc708e166c53f232d35ffb3e186b0476a7593a5bb586bf545571dd`.
+
+# Show models export
+
+`scripts/export-show-models.sh` exports the two models the TV's shows are
+worked out with (`apps/server/src/show/`):
+
+- `htdemucs-stems.onnx` (`174,265,098` bytes): plain HT-Demucs (`htdemucs`)
+  through `export.py --stems`, the same split as the vocals model but
+  answering all four sources (drums, bass, other, vocals): `spec`
+  `[1, 16, 2048, 336]` and `wave` `[1, 8, 343980]`, each source's four
+  spectrogram channels (or two waveform channels) in turn.
+- `beat-this-final0.onnx` (`85,176,867` bytes): Beat This! (CPJKU, MIT, the
+  `final0` checkpoint) through `export_beats.py`. ONNX can't hold torch's
+  STFT, so the server works out each frame's magnitude spectrum (22.05 kHz,
+  1024-point periodic Hann, hop 441: 50 frames a second, scaled by
+  `1/sqrt(1024)`) and the graph does the mel filterbank, `log1p(1000 x)` and
+  the model. Input `magnitude` `[1, 1500, 513]`; outputs `beat` and
+  `downbeat` logits `[1, 1500]`. It checks the log-mel against Beat This!'s
+  own (`LogMelSpect`, max abs diff `0.0`) and ONNX Runtime against PyTorch
+  (`< 1e-3`).
+
+```sh
+KARAOKE_EXPORT_WORK_DIR=/path/to/export-work \
+KARAOKE_MODEL_DIR=/path/to/models \
+scripts/export-show-models.sh
+```
+
+It shares the work directory's layout (and can share the directory itself)
+with the other exports, skips a model already there at its expected size,
+and adds `beat-this==1.1.0`, `rotary-embedding-torch==0.9.2` and
+`soxr==1.2.0` to the pinned packages. On Linux x86_64 with them, the
+SHA-256s were
+`434d47c09744dcdb642d2fe0f6b3eeda3aa59714baa1e3be1c17b091bc9e634c`
+(stems) and
+`e0da8fa550532dae8eee29d14a61ab2facf9ac4f3b4a7a0b3f642b0b8fa92902`
+(beats). The vocals export is unchanged by `--stems`: it still matches the
+upstream hash above.

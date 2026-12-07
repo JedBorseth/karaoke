@@ -1,4 +1,4 @@
-import { Api, KaraokeTrackNotReady, ShiftedTrackNotReady, type SongId } from "@karaoke/api"
+import { Api, KaraokeTrackNotReady, ShiftedTrackNotReady, ShowNotReady, type SongId } from "@karaoke/api"
 import { Effect, Option } from "effect"
 import { HttpPlatform } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
@@ -14,7 +14,8 @@ import { KaraokePrep } from "./service.ts"
  * song's backing track and its vocals, with byte ranges like
  * `/audio/:videoId`. 404 (`KaraokeTrackNotReady`) until the song's prep
  * status is `Ready`. `GET /karaoke/:videoId/chart` is its melody and word
- * timing, in the key asked for.
+ * timing, in the key asked for, and `GET /karaoke/:videoId/show` its show
+ * (the TV's visuals' cues), once worked out.
  *
  * `/karaoke/:videoId/keys/:keyShift/{instrumental,original}.m4a`: the
  * backing track moved to another key, rendered for queue entries that ask
@@ -72,6 +73,10 @@ export const KaraokeHandlers = HttpApiBuilder.group(
           if (Option.isNone(maybeChart)) return yield* new KaraokeTrackNotReady({ videoId: params.videoId })
           return chartFor(params.videoId, maybeChart.value, query.keyShift ?? 0)
         }),
+      show: ({ params }) =>
+        Effect.flatMap(prep.show(params.videoId), (show) =>
+          Option.isSome(show) ? Effect.succeed(show.value) : Effect.fail(new ShowNotReady({ videoId: params.videoId }))
+        ),
       shiftedInstrumental: serveShifted("instrumental"),
       shiftedOriginal: serveShifted("original")
     })
