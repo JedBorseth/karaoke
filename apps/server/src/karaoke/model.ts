@@ -1,7 +1,7 @@
 // Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
 
 import { createHash } from "node:crypto"
-import { dirname } from "node:path"
+import { dirname, join } from "node:path"
 import { Effect, type FileSystem, Schema } from "effect"
 
 /*
@@ -19,15 +19,35 @@ export const KARAOKE_MODEL = {
 } as const
 
 /**
- * The lyrics alignment model: wav2vec 2.0 "base" fine-tuned for English
+ * The lyrics alignment model: wav2vec 2.0 "large" fine-tuned for English
  * speech recognition (Meta's fairseq weights, MIT), exported to ONNX by
  * `scripts/export-align-model.sh`. Optional: without it, lyrics are timed
  * from LRCLIB and the vocals' notes alone.
  */
 export const ALIGN_MODEL = {
+  name: "wav2vec2-large-960h",
+  fileName: "wav2vec2-large-960h-letters.onnx",
+  bytes: 1_262_314_070
+} as const
+
+/**
+ * The "base" model the export script made before "large": a box that has
+ * only it keeps aligning with it (a little less closely) until "large" is
+ * exported.
+ */
+export const BASE_ALIGN_MODEL = {
+  name: "wav2vec2-base-960h",
   fileName: "wav2vec2-base-960h-letters.onnx",
   bytes: 377_826_537
 } as const
+
+const ALIGN_MODELS = [ALIGN_MODEL, BASE_ALIGN_MODEL] as const
+
+/** An alignment model on disk, and which one it is (`letters.json` records it). */
+export interface AlignModel {
+  readonly path: string
+  readonly name: string
+}
 
 /**
  * The show's models (`scripts/export-show-models.sh`), both optional:
@@ -75,11 +95,6 @@ const SEPARATION: ModelSpec = {
   bytes: KARAOKE_MODEL.bytes,
   script: "scripts/export-karaoke-model.sh"
 }
-const ALIGNMENT: ModelSpec = {
-  name: "lyrics alignment model",
-  bytes: ALIGN_MODEL.bytes,
-  script: "scripts/export-align-model.sh"
-}
 
 const STEMS: ModelSpec = {
   name: "show's stems model",
@@ -110,9 +125,34 @@ const checkFile = (fs: FileSystem.FileSystem, path: string, spec: ModelSpec): Ef
 export const checkModel = (fs: FileSystem.FileSystem, path: string): Effect.Effect<string, ModelMissing> =>
   checkFile(fs, path, SEPARATION)
 
-/** The alignment model at `path`, when it is there and the right size. */
-export const checkAlignModel = (fs: FileSystem.FileSystem, path: string): Effect.Effect<string, ModelMissing> =>
-  checkFile(fs, path, ALIGNMENT)
+const exportAlign = "export it with scripts/export-align-model.sh"
+
+/** The alignment model at `path`, when it is there and the size of one of the alignment models. */
+export const checkAlignModel = (fs: FileSystem.FileSystem, path: string): Effect.Effect<AlignModel, ModelMissing> =>
+  fs.stat(path).pipe(
+    Effect.mapError(() => new ModelMissing({ message: `No lyrics alignment model at ${path}: ${exportAlign}` })),
+    Effect.flatMap((info) => {
+      const spec = ALIGN_MODELS.find((model) => model.bytes === Number(info.size))
+      return spec === undefined
+        ? Effect.fail(
+            new ModelMissing({
+              message: `The lyrics alignment model at ${path} is ${info.size} bytes, not ${ALIGN_MODEL.bytes}: ${exportAlign} again`
+            })
+          )
+        : Effect.succeed({ path, name: spec.name })
+    })
+  )
+
+/**
+ * The alignment model in the models folder: "large" when it is there, else
+ * "base" (exported before "large").
+ */
+export const findAlignModel = (fs: FileSystem.FileSystem, modelsDir: string): Effect.Effect<AlignModel, ModelMissing> =>
+  checkAlignModel(fs, join(modelsDir, ALIGN_MODEL.fileName)).pipe(
+    Effect.catch((large) =>
+      checkAlignModel(fs, join(modelsDir, BASE_ALIGN_MODEL.fileName)).pipe(Effect.mapError(() => large))
+    )
+  )
 
 /** The show's two models at these paths, when both are there and the right size. */
 export const checkShowModels = (

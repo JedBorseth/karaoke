@@ -94,11 +94,11 @@ package's `swift_f0/core.py` does.
 ## wav2vec 2.0
 
 The lyrics alignment model export (`scripts/export-align-model.sh` and
-`scripts/karaoke/export_align.py`) uses wav2vec 2.0 "base" fine-tuned for
+`scripts/karaoke/export_align.py`) uses wav2vec 2.0 "large" fine-tuned for
 English speech recognition on LibriSpeech 960 h, from Meta's
 [fairseq](https://github.com/facebookresearch/fairseq), licensed under the MIT
 License (Copyright (c) Facebook, Inc. and its affiliates), as redistributed
-under the same license by torchaudio's `WAV2VEC2_ASR_BASE_960H` bundle. The
+under the same license by torchaudio's `WAV2VEC2_ASR_LARGE_960H` bundle. The
 export downloads the weights into a scratch environment when run; they are
 not included in this repository, and the exported ONNX model is not
 committed.

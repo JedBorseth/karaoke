@@ -2,10 +2,9 @@
 
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Cause, Effect, FileSystem, Option, Schema } from "effect"
-import * as ort from "onnxruntime-node"
 import { decodeStereo, encodeAac, resampleMono } from "./ffmpeg.ts"
-import { ALIGN_SAMPLE_RATE, LABELS, LETTERS_FILE, lettersOf, lettersText } from "./letters.ts"
-import { errorMessage, makeRunModel, openSession, RunnerError, report, swiftF0Of } from "./onnx.ts"
+import { ALIGN_SAMPLE_RATE, LETTERS_FILE, lettersText, UNNAMED_ALIGN_MODEL } from "./letters.ts"
+import { errorMessage, hearLetters, makeRunModel, RunnerError, report, swiftF0Of } from "./onnx.ts"
 import { type RunnerArgs, RunnerArgsJson } from "./runnerArgs.ts"
 import { SAMPLE_RATE, separateVocals } from "./separate.ts"
 import { makeStft } from "./stft.ts"
@@ -46,30 +45,17 @@ const encode = (args: RunnerArgs, left: Float32Array, right: Float32Array, bitra
 const resample = (args: RunnerArgs, left: Float32Array, right: Float32Array) =>
   resampleMono(args.ffmpeg, left, right, SAMPLE_RATE, ALIGN_SAMPLE_RATE)
 
-/**
- * Writes `letters.json`: the letters the alignment model hears in the
- * vocals (16 kHz mono), on the asked-for device, or the CPU when the GPU can't.
- */
-const writeLetters = (args: RunnerArgs, alignModel: string, audio: Float32Array) =>
+/** Writes `letters.json`: the letters the alignment model hears in the vocals (16 kHz mono). */
+const writeLetters = (
+  args: RunnerArgs,
+  alignModel: { readonly path: string; readonly name: string },
+  audio: Float32Array
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const session = yield* openSession(alignModel, "alignment model", args.device, args.threads)
-    const letters = yield* Effect.tryPromise({
-      try: () =>
-        lettersOf(audio, async (chunk) => {
-          const outputs = await session.run({
-            audio: new ort.Tensor("float32", Float32Array.from(chunk), [1, chunk.length])
-          })
-          const output = outputs.logprobs
-          if (!(output?.data instanceof Float32Array) || output.dims[2] !== LABELS.length) {
-            throw new Error("The alignment model answered no letters")
-          }
-          return { logProbs: output.data, frames: output.dims[1] ?? 0 }
-        }),
-      catch: (cause) => new RunnerError({ message: `Hearing the letters failed: ${errorMessage(cause)}` })
-    })
-    yield* fs.writeFileString(`${args.outDir}/${LETTERS_FILE}`, lettersText(letters))
-  }).pipe(Effect.scoped)
+    const letters = yield* hearLetters(alignModel.path, audio, args.device, args.threads)
+    yield* fs.writeFileString(`${args.outDir}/${LETTERS_FILE}`, lettersText(letters, alignModel.name))
+  })
 
 const program = Effect.gen(function* () {
   const raw = process.argv[2] ?? ""
@@ -110,7 +96,8 @@ const program = Effect.gen(function* () {
   yield* fs.writeFileString(`${args.outDir}/pitch.json`, pitchTrackText(track))
   if (args.alignModel !== undefined && Option.isSome(audio)) {
     // Without the letters the lyrics are timed as before: never a reason to lose the track.
-    yield* writeLetters(args, args.alignModel, audio.value).pipe(
+    const alignModel = { path: args.alignModel, name: args.alignModelName ?? UNNAMED_ALIGN_MODEL }
+    yield* writeLetters(args, alignModel, audio.value).pipe(
       Effect.catch((error) => report(`unaligned ${error.message.split("\n")[0]?.slice(0, 300) ?? ""}`))
     )
   }

@@ -271,31 +271,31 @@ token server is unauthenticated, so keep it that way.
 
 ### Environment
 
-| Variable                   | Default                                         | Meaning                                                                                                                                            |
-| -------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `PORT`                     | `3000`                                          | HTTP port                                                                                                                                          |
-| `KARAOKE_CATALOG`          | `youtube`                                       | Catalog backend: `youtube` (YouTube Music) or `memory` (offline seed)                                                                              |
-| `YTDLP_PATH`               | `yt-dlp`                                        | yt-dlp executable                                                                                                                                  |
-| `YTDLP_JS_RUNTIME`         | `node`                                          | JS runtime yt-dlp uses for YouTube's challenges (`--js-runtimes`)                                                                                  |
-| `FFMPEG_PATH`              | `ffmpeg`                                        | ffmpeg executable, for EBU R128 loudness measurement and for decoding and encoding karaoke tracks                                                  |
-| `KARAOKE_DATA_DIR`         | `./data`                                        | Server data; audio in `<data>/audio`, queue in `<data>/karaoke.sqlite`, lyrics cache in `<data>/lyrics.sqlite`, karaoke tracks in `<data>/karaoke` |
-| `AUDIO_CACHE_MAX_BYTES`    | unlimited                                       | Audio cache size cap; unset, every downloaded song is kept for good. Set, least recently used songs go first, queued songs never                   |
-| `KARAOKE_MODEL_PATH`       | `<data>/models/htdemucs-ft-vocals.onnx`         | The vocal separation model ([Vocal separation](#vocal-separation))                                                                                 |
-| `KARAOKE_ALIGN_MODEL_PATH` | `<data>/models/wav2vec2-base-960h-letters.onnx` | The lyrics alignment model ([Lyrics alignment](#lyrics-alignment))                                                                                 |
-| `KARAOKE_PITCH_MODEL_PATH` | `<data>/models/swift-f0.onnx`                   | The pitch model, downloaded there by itself ([Melody chart](#melody-chart))                                                                        |
-| `KARAOKE_STEMS_MODEL_PATH` | `<data>/models/htdemucs-stems.onnx`             | HT-Demucs with all four stems, for the TV's shows ([Song shows](#song-shows))                                                                      |
-| `KARAOKE_BEATS_MODEL_PATH` | `<data>/models/beat-this-final0.onnx`           | The beat tracker, for the TV's shows ([Song shows](#song-shows))                                                                                   |
-| `KARAOKE_DEVICE`           | `auto`                                          | Where separation runs: `auto` (the GPU with the most memory, if 4 GB or more), `cpu`, `cuda` or `cuda:<n>` (as `nvidia-smi` numbers them)          |
-| `KARAOKE_CUDA_DIR`         | unset                                           | CUDA libraries from `scripts/install-karaoke-cuda.sh`; unset, the system's are used                                                                |
-| `KARAOKE_CACHE_MAX_BYTES`  | unlimited                                       | Karaoke track cache size cap; unset, every made track is kept for good. Set, least recently used go first, queued songs never                      |
-| `KARAOKE_MIN_FREE_BYTES`   | 3 GiB                                           | Memory the box must have free (available plus half the free swap) before a separation starts                                                       |
-| `KARAOKE_THREADS`          | `4`                                             | CPU threads for the model when it runs on the CPU                                                                                                  |
-| `KARAOKE_KEYS_MAX_BYTES`   | 512 MiB                                         | Key change cache size (`<data>/karaoke/keys`); least recently used go first, keys the queue wants never                                            |
-| `LRCLIB_URL`               | `https://lrclib.net`                            | LRCLIB base URL for synced lyrics lookup                                                                                                           |
-| `KARAOKE_PARTY_CODE`       | unset                                           | Party code guests must enter ([Hosting a party](#hosting-a-party)); unset, everyone who reaches the server gets in                                 |
-| `KARAOKE_MUSIC_VIDEOS`     | `true`                                          | Find, line up and download each queued song's music video ([Music videos](#music-videos)); `false` turns it off                                    |
-| `MUSIC_VIDEO_HEIGHT`       | `720`                                           | The tallest music video picture downloaded, in lines (`1080` for sharper, heavier videos)                                                          |
-| `MUSIC_VIDEO_CACHE_GB`     | `10`                                            | Music videos kept on disk (`<data>/videos`); past it the least recently played go first, the queue's never                                         |
+| Variable                   | Default                                                      | Meaning                                                                                                                                            |
+| -------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `PORT`                     | `3000`                                                       | HTTP port                                                                                                                                          |
+| `KARAOKE_CATALOG`          | `youtube`                                                    | Catalog backend: `youtube` (YouTube Music) or `memory` (offline seed)                                                                              |
+| `YTDLP_PATH`               | `yt-dlp`                                                     | yt-dlp executable                                                                                                                                  |
+| `YTDLP_JS_RUNTIME`         | `node`                                                       | JS runtime yt-dlp uses for YouTube's challenges (`--js-runtimes`)                                                                                  |
+| `FFMPEG_PATH`              | `ffmpeg`                                                     | ffmpeg executable, for EBU R128 loudness measurement and for decoding and encoding karaoke tracks                                                  |
+| `KARAOKE_DATA_DIR`         | `./data`                                                     | Server data; audio in `<data>/audio`, queue in `<data>/karaoke.sqlite`, lyrics cache in `<data>/lyrics.sqlite`, karaoke tracks in `<data>/karaoke` |
+| `AUDIO_CACHE_MAX_BYTES`    | unlimited                                                    | Audio cache size cap; unset, every downloaded song is kept for good. Set, least recently used songs go first, queued songs never                   |
+| `KARAOKE_MODEL_PATH`       | `<data>/models/htdemucs-ft-vocals.onnx`                      | The vocal separation model ([Vocal separation](#vocal-separation))                                                                                 |
+| `KARAOKE_ALIGN_MODEL_PATH` | `<data>/models/wav2vec2-large-960h-letters.onnx` (else base) | The lyrics alignment model ([Lyrics alignment](#lyrics-alignment))                                                                                 |
+| `KARAOKE_PITCH_MODEL_PATH` | `<data>/models/swift-f0.onnx`                                | The pitch model, downloaded there by itself ([Melody chart](#melody-chart))                                                                        |
+| `KARAOKE_STEMS_MODEL_PATH` | `<data>/models/htdemucs-stems.onnx`                          | HT-Demucs with all four stems, for the TV's shows ([Song shows](#song-shows))                                                                      |
+| `KARAOKE_BEATS_MODEL_PATH` | `<data>/models/beat-this-final0.onnx`                        | The beat tracker, for the TV's shows ([Song shows](#song-shows))                                                                                   |
+| `KARAOKE_DEVICE`           | `auto`                                                       | Where separation runs: `auto` (the GPU with the most memory, if 4 GB or more), `cpu`, `cuda` or `cuda:<n>` (as `nvidia-smi` numbers them)          |
+| `KARAOKE_CUDA_DIR`         | unset                                                        | CUDA libraries from `scripts/install-karaoke-cuda.sh`; unset, the system's are used                                                                |
+| `KARAOKE_CACHE_MAX_BYTES`  | unlimited                                                    | Karaoke track cache size cap; unset, every made track is kept for good. Set, least recently used go first, queued songs never                      |
+| `KARAOKE_MIN_FREE_BYTES`   | 3 GiB                                                        | Memory the box must have free (available plus half the free swap) before a separation starts                                                       |
+| `KARAOKE_THREADS`          | `4`                                                          | CPU threads for the model when it runs on the CPU                                                                                                  |
+| `KARAOKE_KEYS_MAX_BYTES`   | 512 MiB                                                      | Key change cache size (`<data>/karaoke/keys`); least recently used go first, keys the queue wants never                                            |
+| `LRCLIB_URL`               | `https://lrclib.net`                                         | LRCLIB base URL for synced lyrics lookup                                                                                                           |
+| `KARAOKE_PARTY_CODE`       | unset                                                        | Party code guests must enter ([Hosting a party](#hosting-a-party)); unset, everyone who reaches the server gets in                                 |
+| `KARAOKE_MUSIC_VIDEOS`     | `true`                                                       | Find, line up and download each queued song's music video ([Music videos](#music-videos)); `false` turns it off                                    |
+| `MUSIC_VIDEO_HEIGHT`       | `720`                                                        | The tallest music video picture downloaded, in lines (`1080` for sharper, heavier videos)                                                          |
+| `MUSIC_VIDEO_CACHE_GB`     | `10`                                                         | Music videos kept on disk (`<data>/videos`); past it the least recently played go first, the queue's never                                         |
 
 Every song in the queue is downloaded ahead of its turn (two at a time,
 front of the queue first). Prefetching runs yt-dlp at most 400 times a day
@@ -383,21 +383,30 @@ skill (`.agents/skills/sync-review/`) has the yardstick.
 LRCLIB's timed lyrics are close, not exact: on the songs measured, a song's
 copy ran 0.3 to 0.9 s early or late, and single lines up to a second more.
 So once the vocals are out, the separation runner also runs them through
-wav2vec 2.0 "base" (fine-tuned for English speech recognition; Meta's
+wav2vec 2.0 "large" (fine-tuned for English speech recognition; Meta's
 fairseq weights, MIT), which says how likely each letter is every 20 ms. It
-keeps that beside the track as `letters.json`. When the song is charted, the
+keeps that beside the track as `letters.json`, with the model that heard it. When the song is charted, the
 server lines each LRCLIB line up with it (CTC forced alignment, in
 `align.ts`): it looks for the line from 1.5 s before its time to 1 s after the
 next line's, works out how far the whole song runs from LRCLIB, and looks
 again around the corrected times. A line the model isn't sure of keeps the
 old timing, moved by that offset. On five songs, checked against Meta's MMS
 aligner, words went from a median of 0.49 s off (10% within 0.1 s) to 0.02 s
-(87% within 0.1 s). It adds about 20 s a song on the CPU and less on a GPU.
+(87% within 0.1 s). "large" hears words through held notes better than
+"base", which came first: against hand-made charts, 88–94% of the words
+start within 150 ms of theirs (base: 79–93%). It adds about 40 s a song on
+the CPU and less on a GPU.
 
 ```sh
 KARAOKE_EXPORT_WORK_DIR=/path/to/scratch KARAOKE_MODEL_DIR=<data>/models \
-  scripts/export-align-model.sh   # 378 MB, once
+  scripts/export-align-model.sh   # 1.3 GB, once
 ```
+
+A box with only "base" (`wav2vec2-base-960h-letters.onnx`, from before) keeps
+aligning with it until "large" is exported. Then each queued song "base"
+heard (or that has no letters) is heard again from its kept vocals in the
+background, in queue order between separations, and charted again; it stays
+singable throughout.
 
 Without it the server still runs, logs that the lyrics are timed from LRCLIB
 alone, and charts as before. Tracks made before it (track version 1) are

@@ -45,18 +45,20 @@ import {
   pickDevice
 } from "./device.ts"
 import { KaraokeJobs, KILL_GRACE } from "./jobs.ts"
+import { LETTERS_FILE, lettersModelOf } from "./letters.ts"
 import {
-  ALIGN_MODEL,
+  type AlignModel,
   BEATS_MODEL,
   checkAlignModel,
   checkModel,
   checkShowModels,
   ensurePitchModel,
+  findAlignModel,
   KARAOKE_MODEL,
   PITCH_MODEL,
   STEMS_MODEL
 } from "./model.ts"
-import { PitchRunnerArgsJson, RunnerArgsJson } from "./runnerArgs.ts"
+import { type ListenRunnerArgs, ListenRunnerArgsJson, RunnerArgsJson } from "./runnerArgs.ts"
 import {
   initialState,
   nextJob,
@@ -145,7 +147,7 @@ class SeparationError extends Schema.TaggedError<SeparationError>()("SeparationE
 
 const encodeRunnerArgs = Schema.encodeSync(RunnerArgsJson)
 const encodeShowRunnerArgs = Schema.encodeSync(ShowRunnerArgsJson)
-const encodePitchRunnerArgs = Schema.encodeSync(PitchRunnerArgsJson)
+const encodeListenRunnerArgs = Schema.encodeSync(ListenRunnerArgsJson)
 /** The longest tracking one song's pitch again may take: seconds, but a busy box can stretch it. */
 const REPITCH_TIMEOUT = Duration.minutes(5)
 const decodeAnalysis = Schema.decodeUnknownEffect(AnalysisJson)
@@ -200,11 +202,11 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         Config.withDefault(path.join(dataDir, "models", KARAOKE_MODEL.fileName))
       )
     )
-    const alignModelPath = path.resolve(
-      yield* Config.String("KARAOKE_ALIGN_MODEL_PATH").pipe(
-        Config.withDefault(path.join(dataDir, "models", ALIGN_MODEL.fileName))
-      )
+    // A path asked for is used as it is; else "large" in the models folder, or "base" until it is exported.
+    const alignModelPath = Option.map(yield* Config.option(Config.String("KARAOKE_ALIGN_MODEL_PATH")), (asked) =>
+      path.resolve(asked)
     )
+    const modelsDir = path.resolve(dataDir, "models")
     const pitchModelPath = path.resolve(
       yield* Config.String("KARAOKE_PITCH_MODEL_PATH").pipe(
         Config.withDefault(path.join(dataDir, "models", PITCH_MODEL.fileName))
@@ -332,6 +334,23 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
     const hasShow = (videoId: string) =>
       Effect.map(cache.readText(videoId, SHOW_FILE), (text) => Option.isSome(Option.flatMap(text, keptAnalysis)))
 
+    /** The alignment model that heard a made track's letters; none when it has none. */
+    const heardByOf = (videoId: string) =>
+      Effect.map(cache.readText(videoId, LETTERS_FILE), (text) => Option.flatMap(text, lettersModelOf))
+
+    /** `heardBy` with these songs' models, or without them where they have none. */
+    const withHeard = (
+      heardBy: ReadonlyMap<string, string>,
+      facts: ReadonlyArray<{ readonly videoId: string; readonly heardBy: Option.Option<string> }>
+    ) => {
+      const next = new Map(heardBy)
+      for (const fact of facts) {
+        if (Option.isSome(fact.heardBy)) next.set(fact.videoId, fact.heardBy.value)
+        else next.delete(fact.videoId)
+      }
+      return next
+    }
+
     const onQueue = (videoIds: ReadonlyArray<string>) =>
       Effect.gen(function* () {
         const known = yield* SubscriptionRef.get(state)
@@ -342,7 +361,8 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
             videoId: Effect.succeed(videoId),
             isReady: cache.isReady(videoId),
             isStored: store.isStored(videoId),
-            isShown: hasShow(videoId)
+            isShown: hasShow(videoId),
+            heardBy: heardByOf(videoId)
           })
         )
         yield* update((s) => ({
@@ -350,7 +370,8 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
           queue: videoIds,
           ready: refreshed(s.ready, facts, (f) => f.isReady),
           stored: refreshed(s.stored, facts, (f) => f.isStored),
-          shown: refreshed(s.shown, facts, (f) => f.isShown)
+          shown: refreshed(s.shown, facts, (f) => f.isShown),
+          heardBy: withHeard(s.heardBy, facts)
         }))
         yield* refreshModel
         yield* refreshShowModels
@@ -381,7 +402,12 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
     let alignMissingLogged = false
     /** The alignment model, when it is there; said once when it isn't. */
     const alignModelNow = Effect.gen(function* () {
-      const checked = yield* Effect.result(checkAlignModel(fs, alignModelPath))
+      const checked = yield* Effect.result(
+        Option.match(alignModelPath, {
+          onSome: (asked) => checkAlignModel(fs, asked),
+          onNone: () => findAlignModel(fs, modelsDir)
+        })
+      )
       if (checked._tag === "Success") {
         alignMissingLogged = false
         return checked.success
@@ -390,7 +416,7 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         alignMissingLogged = true
         yield* Effect.logWarning(`${checked.failure.message}. Lyrics are timed from LRCLIB and the notes alone`)
       }
-      return undefined
+      return undefined as AlignModel | undefined
     })
 
     /** The pitch model, when it is there or can be downloaded now; tried again a minute after it couldn't. */
@@ -411,17 +437,23 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
       return undefined
     })
 
-    /** Tracks a made track's vocals again with the pitch model, in a process of its own (`pitchRunner.ts`). */
-    const repitch = (videoId: string) =>
+    /**
+     * Hears a made track's kept vocals again, with the pitch model and/or
+     * the alignment model, in a process of its own (`listenRunner.ts`).
+     */
+    const listen = (
+      videoId: string,
+      models: Pick<ListenRunnerArgs, "pitch" | "letters">,
+      timeout: Duration.Duration,
+      span: string
+    ) =>
       Effect.gen(function* () {
-        const pitchModel = yield* pitchModelNow
-        if (pitchModel === undefined) return yield* Effect.fail("There is no pitch model")
-        const runner = fileURLToPath(new URL("./pitchRunner.ts", import.meta.url))
-        const args = encodePitchRunnerArgs({
-          pitchModel,
+        const runner = fileURLToPath(new URL("./listenRunner.ts", import.meta.url))
+        const args = encodeListenRunnerArgs({
+          ...models,
           vocals: path.join(directory, videoId, "vocals.m4a"),
-          out: path.join(directory, videoId, PITCH_FILE),
           ffmpeg,
+          device,
           threads,
           maxSeconds: MAX_SECONDS
         })
@@ -437,13 +469,26 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
           { concurrency: "unbounded" }
         )
         if (exitCode !== 0) return yield* Effect.fail(`exit ${exitCode}: ${log.trim().slice(-300)}`)
-        yield* Effect.logInfo("Tracked the vocals' pitch again with SwiftF0", videoId)
       }).pipe(
         Effect.scoped,
         Effect.catchTag("PlatformError", (error) => Effect.fail(error.message)),
-        Effect.timeoutOrElse({ duration: REPITCH_TIMEOUT, orElse: () => Effect.fail("it took too long") }),
-        Effect.withSpan("KaraokePrep.repitch", { attributes: { videoId } })
+        Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.fail("it took too long") }),
+        Effect.withSpan(span, { attributes: { videoId } })
       )
+
+    /** Tracks a made track's vocals again with the pitch model. */
+    const repitch = (videoId: string) =>
+      Effect.gen(function* () {
+        const pitchModel = yield* pitchModelNow
+        if (pitchModel === undefined) return yield* Effect.fail("There is no pitch model")
+        yield* listen(
+          videoId,
+          { pitch: { model: pitchModel, out: path.join(directory, videoId, PITCH_FILE) } },
+          REPITCH_TIMEOUT,
+          "KaraokePrep.repitch"
+        )
+        yield* Effect.logInfo("Tracked the vocals' pitch again with SwiftF0", videoId)
+      })
 
     const charts = makeChartStore(cache, lyrics.lines, () => Date.now(), repitch)
 
@@ -458,7 +503,7 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         const pitchModel = yield* pitchModelNow
         const args = encodeRunnerArgs({
           model,
-          ...(alignModel === undefined ? {} : { alignModel }),
+          ...(alignModel === undefined ? {} : { alignModel: alignModel.path, alignModelName: alignModel.name }),
           ...(pitchModel === undefined ? {} : { pitchModel }),
           song,
           outDir: cache.partFolder(videoId),
@@ -557,10 +602,12 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
           )
         }
         // A new track's folder has no show yet.
+        const heardBy = yield* heardByOf(videoId)
         yield* update((s) => ({
           ...s,
           ready: new Set([...s.ready, videoId]),
-          shown: new Set(Arr.filter([...s.shown], (id) => id !== videoId))
+          shown: new Set(Arr.filter([...s.shown], (id) => id !== videoId)),
+          heardBy: withHeard(s.heardBy, [{ videoId, heardBy }])
         }))
         yield* Effect.logInfo(
           `Separated the vocals in ${Math.round((Date.now() - started) / 1000)} s on ${used}`,
@@ -687,17 +734,63 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         Effect.withSpan("KaraokePrep.show", { attributes: { videoId } })
       )
 
+    // HEARING AGAIN
+
+    /**
+     * Hears a made track's letters again with the alignment model there now,
+     * and charts it again with them: for a song an older model heard (or that
+     * was separated without one). The song stays singable throughout; its
+     * old chart is answered until the new one is kept.
+     */
+    const relisten = (videoId: string, alignModel: AlignModel) =>
+      Effect.gen(function* () {
+        const started = Date.now()
+        yield* jobs.run(
+          Effect.andThen(
+            roomToRun,
+            listen(
+              videoId,
+              {
+                letters: {
+                  model: alignModel.path,
+                  name: alignModel.name,
+                  out: path.join(directory, videoId, LETTERS_FILE)
+                }
+              },
+              RUN_TIMEOUT,
+              "KaraokePrep.relisten"
+            )
+          )
+        )
+        yield* charts.remake(videoId)
+        yield* update((s) => ({ ...s, heardBy: new Map([...s.heardBy, [videoId, alignModel.name]]) }))
+        yield* Effect.logInfo(
+          `Heard the vocals' letters again with ${alignModel.name} in ${Math.round((Date.now() - started) / 1000)} s`,
+          videoId
+        )
+      }).pipe(
+        Effect.catch((message) =>
+          Effect.andThen(
+            Effect.logWarning("Hearing the vocals' letters again failed", videoId, message),
+            update((s) => ({ ...s, listenFailures: new Map([...s.listenFailures, [videoId, Date.now()]]) }))
+          )
+        )
+      )
+
     const work = Effect.gen(function* () {
       const current = yield* SubscriptionRef.get(state)
       yield* refreshShowModels
       const models = showModels
-      const maybeJob = nextJob(current, Date.now(), models !== undefined)
+      const alignModel = yield* alignModelNow
+      const maybeJob = nextJob(current, Date.now(), models !== undefined, alignModel?.name)
       if (Option.isNone(maybeJob)) {
         yield* EffectQueue.take(wake)
         return
       }
       const job = maybeJob.value
-      if (job._tag === "Show" && models !== undefined) {
+      if (job._tag === "Listen" && alignModel !== undefined) {
+        yield* relisten(job.videoId, alignModel)
+      } else if (job._tag === "Show" && models !== undefined) {
         yield* makeShow(job.videoId, models)
       } else if (job._tag === "Separate" && current.model._tag === "Ready") {
         yield* separate(job.videoId, current.model.path)

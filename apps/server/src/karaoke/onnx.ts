@@ -3,6 +3,7 @@
 import { Effect, Schema } from "effect"
 import * as ort from "onnxruntime-node"
 import { type Device, deviceLabel } from "./device.ts"
+import { LABELS, lettersOf } from "./letters.ts"
 import type { RunModel } from "./separate.ts"
 import { BINS } from "./stft.ts"
 import { type RunSwiftF0, SWIFT_F0_MAX_HZ, SWIFT_F0_MIN_HZ, swiftF0Track } from "./swiftF0.ts"
@@ -148,5 +149,28 @@ export const swiftF0Of = (pitchModel: string, audio: Float32Array, threads: numb
     return yield* Effect.tryPromise({
       try: () => swiftF0Track(audio, run),
       catch: (cause) => new RunnerError({ message: `Tracking the pitch failed: ${errorMessage(cause)}` })
+    })
+  }).pipe(Effect.scoped)
+
+/**
+ * The letters the alignment model hears in the vocals (16 kHz mono), on the
+ * asked-for device, or the CPU when the GPU can't.
+ */
+export const hearLetters = (alignModel: string, audio: Float32Array, device: Device, threads: number) =>
+  Effect.gen(function* () {
+    const session = yield* openSession(alignModel, "alignment model", device, threads)
+    return yield* Effect.tryPromise({
+      try: () =>
+        lettersOf(audio, async (chunk) => {
+          const outputs = await session.run({
+            audio: new ort.Tensor("float32", Float32Array.from(chunk), [1, chunk.length])
+          })
+          const output = outputs.logprobs
+          if (!(output?.data instanceof Float32Array) || output.dims[2] !== LABELS.length) {
+            throw new Error("The alignment model answered no letters")
+          }
+          return { logProbs: output.data, frames: output.dims[1] ?? 0 }
+        }),
+      catch: (cause) => new RunnerError({ message: `Hearing the letters failed: ${errorMessage(cause)}` })
     })
   }).pipe(Effect.scoped)

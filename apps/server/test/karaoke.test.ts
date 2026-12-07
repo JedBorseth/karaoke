@@ -1,6 +1,6 @@
 // Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
 
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, truncateSync, utimesSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { NodeServices } from "@effect/platform-node"
@@ -9,7 +9,14 @@ import { type PrepStatus, QueueEntry, QueueEntryId, Song, SongId } from "@karaok
 import { DateTime, Effect, FileSystem, Option, Path } from "effect"
 import { isCurrentTrack, KARAOKE_VERSION, makeKaraokeCache, tracksToEvict, trackText } from "../src/karaoke/cache.ts"
 import { parseDeviceSetting, parseGpus, pickDevice } from "../src/karaoke/device.ts"
-import { ALIGN_MODEL, checkAlignModel, checkModel, KARAOKE_MODEL } from "../src/karaoke/model.ts"
+import {
+  ALIGN_MODEL,
+  BASE_ALIGN_MODEL,
+  checkAlignModel,
+  checkModel,
+  findAlignModel,
+  KARAOKE_MODEL
+} from "../src/karaoke/model.ts"
 import { CHUNK, chunkStarts, STRIDE, separateVocals, weightAt } from "../src/karaoke/separate.ts"
 import {
   FAILURE_RETRY_MS,
@@ -461,6 +468,30 @@ describe("model", () => {
       assert.include(noAlign.message, "export-align-model.sh")
       writeFileSync(alignModel, "not a model either")
       assert.include((yield* Effect.flip(checkAlignModel(fs, alignModel))).message, "18 bytes")
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+  it.effect('aligns with "large" when it is exported, else with "base"', () =>
+    Effect.gen(function* () {
+      const directory = yield* Effect.acquireRelease(
+        Effect.sync(() => mkdtempSync(join(tmpdir(), "karaoke-model-"))),
+        (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true }))
+      )
+      const fs = yield* FileSystem.FileSystem
+      // Sparse files of the models' sizes.
+      const exported = (spec: { readonly fileName: string; readonly bytes: number }) => {
+        const file = join(directory, spec.fileName)
+        writeFileSync(file, "")
+        truncateSync(file, spec.bytes)
+        return file
+      }
+      assert.include((yield* Effect.flip(findAlignModel(fs, directory))).message, ALIGN_MODEL.fileName)
+      const base = exported(BASE_ALIGN_MODEL)
+      assert.deepStrictEqual(yield* findAlignModel(fs, directory), { path: base, name: BASE_ALIGN_MODEL.name })
+      const large = exported(ALIGN_MODEL)
+      assert.deepStrictEqual(yield* findAlignModel(fs, directory), { path: large, name: ALIGN_MODEL.name })
+      // A path asked for is either model, by its size.
+      assert.deepStrictEqual(yield* checkAlignModel(fs, base), { path: base, name: BASE_ALIGN_MODEL.name })
     }).pipe(Effect.provide(NodeServices.layer))
   )
 })

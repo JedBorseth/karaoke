@@ -142,6 +142,8 @@ export const keptChart = (text: string, now: number): Option.Option<SongChart> =
 export interface ChartStore {
   /** The song's chart in its own key: kept, or made now. None until its track is made. */
   readonly chart: (videoId: string) => Effect.Effect<Option.Option<SongChart>>
+  /** Makes the song's chart again now, as when what it is made from changed (its letters heard again). */
+  readonly remake: (videoId: string) => Effect.Effect<Option.Option<SongChart>>
 }
 
 export const makeChartStore = (
@@ -201,6 +203,7 @@ export const makeChartStore = (
       Effect.gen(function* () {
         const kept = Option.flatMap(yield* cache.readText(videoId, CHART_FILE), (text) => keptChart(text, now()))
         return Option.isSome(kept) ? kept : yield* make(videoId)
-      })
+      }),
+    remake: make
   }
 }

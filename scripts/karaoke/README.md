@@ -92,10 +92,14 @@ Runtime well within tolerance (`< 1e-4` / `< 1e-3`).
 
 # Lyrics alignment model export
 
-`scripts/export-align-model.sh` exports wav2vec 2.0 "base" fine-tuned for
-English speech recognition (torchaudio's `WAV2VEC2_ASR_BASE_960H`, Meta's
-fairseq weights, MIT) to `wav2vec2-base-960h-letters.onnx`, through
-`export_align.py`. The separation runner runs it on the separated vocals and
+`scripts/export-align-model.sh` exports wav2vec 2.0 "large" fine-tuned for
+English speech recognition (torchaudio's `WAV2VEC2_ASR_LARGE_960H`, Meta's
+fairseq weights, MIT) to `wav2vec2-large-960h-letters.onnx`, through
+`export_align.py`. It replaced "base" (`WAV2VEC2_ASR_BASE_960H`, 377,826,537
+bytes), which the server still uses when it is the only one there.
+`WAV2VEC2_ASR_LARGE_LV60K_960H` was tried too: it normalizes its input
+inside a wrapper that doesn't export, and it placed sung words worse than
+`LARGE_960H` (a few by seconds). The separation runner runs it on the separated vocals and
 keeps each frame's letter log-probabilities as `letters.json`; the server
 lines the lyrics up with them (`apps/server/src/karaoke/align.ts`).
 
@@ -114,10 +118,11 @@ scripts/export-align-model.sh
 
 It shares the work directory's layout (and can share the directory itself)
 with `export-karaoke-model.sh`; `KARAOKE_ALIGN_MODEL_SHA256` enforces an
-exact hash. Scratch space is about 2 GB, the download 360 MB, and the
-output `377,826,537` bytes (fp32, so the runner's CPU fallback can run it).
+exact hash. Scratch space is about 4 GB, the download 1.2 GB, and the
+output `1,262,314,070` bytes (fp32, so the runner's CPU fallback can run it).
 On Linux x86_64 with the pinned versions its SHA-256 was
-`86f775619cbc708e166c53f232d35ffb3e186b0476a7593a5bb586bf545571dd`.
+`cc8a7bb87008df4d50ccb23fbfaad6c2ff3d511c8ff8b923f8f5d84e5007670b`, the same
+on two exports.
 
 # Show models export
 

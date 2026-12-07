@@ -1,7 +1,11 @@
-"""Exports the lyrics alignment model to ONNX: wav2vec 2.0 "base" fine-tuned
+"""Exports the lyrics alignment model to ONNX: wav2vec 2.0 "large" fine-tuned
 for English speech recognition on LibriSpeech 960 h (Meta's fairseq weights,
-MIT, as torchaudio's WAV2VEC2_ASR_BASE_960H bundle). Run by
+MIT, as torchaudio's WAV2VEC2_ASR_LARGE_960H bundle). Run by
 scripts/export-align-model.sh.
+
+"large" hears sung words through held notes better than "base" did: on the
+sync-review corpus, 88-94% of a hand-made chart's words start within 150 ms
+of where it puts them (base: 79-93%), for about twice the time.
 
 The graph takes 16 kHz mono audio, `[1, samples]`, and returns each frame's
 log-probabilities over the model's letters, `[1, frames, 29]`: a frame every
@@ -17,7 +21,7 @@ import argparse
 import numpy as np
 import onnxruntime as ort
 import torch
-from torchaudio.pipelines import WAV2VEC2_ASR_BASE_960H as BUNDLE
+from torchaudio.pipelines import WAV2VEC2_ASR_LARGE_960H as BUNDLE
 
 # The letters in the order the server reads them (`apps/server/src/karaoke/letters.ts`).
 LABELS = ("-", "|", "E", "T", "A", "O", "N", "I", "H", "S", "R", "D", "L", "U", "M", "W", "C", "F", "G", "Y", "P", "B", "V", "K", "'", "X", "J", "Q", "Z")

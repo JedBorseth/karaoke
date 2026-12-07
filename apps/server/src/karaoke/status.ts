@@ -8,6 +8,10 @@ import { Array as Arr, Option } from "effect"
  *   Downloading → Queued → Separating n% → Ready
  *                     ↘ Failed            (tried again after a while)
  *   anything not Ready → Unavailable      (no separation model)
+ *
+ * A Ready song also gets its show worked out, and its vocals heard again
+ * when an older alignment model heard their letters: both in the
+ * background, the song singable throughout.
  */
 
 /** A failure is shown, and the song not tried again, for this long. */
@@ -40,6 +44,10 @@ export interface PrepState {
   readonly shown: ReadonlySet<string>
   /** When each song's show last failed. */
   readonly showFailures: ReadonlyMap<string, number>
+  /** The alignment model that heard each made song's letters (`letters.json`); absent when it has none. */
+  readonly heardBy: ReadonlyMap<string, string>
+  /** When hearing each song's letters again last failed. */
+  readonly listenFailures: ReadonlyMap<string, number>
   readonly model: ModelState
 }
 
@@ -51,6 +59,8 @@ export const initialState: PrepState = {
   failures: new Map(),
   shown: new Set(),
   showFailures: new Map(),
+  heardBy: new Map(),
+  listenFailures: new Map(),
   model: { _tag: "Unchecked" }
 }
 
@@ -114,29 +124,48 @@ export const nextSong = (state: PrepState, now: number): Option.Option<string> =
           state.stored.has(videoId) && !state.ready.has(videoId) && Option.isNone(recentFailure(state, videoId, now))
       )
 
-/** The worker's next job: separating a song, or working out the show of one already separated. */
+/**
+ * The worker's next job: separating a song, or, for one already separated,
+ * hearing its letters again with the current alignment model or working
+ * out its show.
+ */
 export type PrepJob =
   | { readonly _tag: "Separate"; readonly videoId: string }
+  | { readonly _tag: "Listen"; readonly videoId: string }
   | { readonly _tag: "Show"; readonly videoId: string }
 
+const failedLately = (failures: ReadonlyMap<string, number>, videoId: string, now: number) => {
+  const at = failures.get(videoId)
+  return at !== undefined && now - at < FAILURE_RETRY_MS
+}
+
 /**
- * The next job, in queue order, so the next song up gets its show before a
- * later one is separated: the first song that can be separated (as
- * `nextSong`) or, when `canShow` (the show's models are there), has a
- * track and no show and its show didn't just fail.
+ * The next job, in queue order, so the next song up is heard again and
+ * gets its show before a later one is separated: the first song that can
+ * be separated (as `nextSong`), or that has a track and either letters
+ * another model than `alignModel` (the one there now, if any) heard, or,
+ * when `canShow` (the show's models are there), no show. A job that just
+ * failed for a song isn't tried again for a while.
  */
-export const nextJob = (state: PrepState, now: number, canShow: boolean): Option.Option<PrepJob> => {
+export const nextJob = (
+  state: PrepState,
+  now: number,
+  canShow: boolean,
+  alignModel?: string
+): Option.Option<PrepJob> => {
   if (Option.isSome(state.working)) return Option.none()
   const separate = Option.getOrUndefined(nextSong(state, now))
   for (const videoId of state.queue) {
     if (videoId === separate) return Option.some({ _tag: "Separate", videoId })
-    const failedAt = state.showFailures.get(videoId)
+    if (!state.ready.has(videoId)) continue
     if (
-      canShow &&
-      state.ready.has(videoId) &&
-      !state.shown.has(videoId) &&
-      (failedAt === undefined || now - failedAt >= FAILURE_RETRY_MS)
+      alignModel !== undefined &&
+      state.heardBy.get(videoId) !== alignModel &&
+      !failedLately(state.listenFailures, videoId, now)
     ) {
+      return Option.some({ _tag: "Listen", videoId })
+    }
+    if (canShow && !state.shown.has(videoId) && !failedLately(state.showFailures, videoId, now)) {
       return Option.some({ _tag: "Show", videoId })
     }
   }
