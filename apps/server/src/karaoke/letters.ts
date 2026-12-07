@@ -7,10 +7,12 @@ import { Option, Schema } from "effect"
  * `letters.json`. The lyrics are lined up against it when the song is
  * charted (`align.ts`), so lyrics that turn up later need no model run.
  *
- * The model is wav2vec 2.0 "base" fine-tuned for English speech recognition
- * (`scripts/export-align-model.sh`). It reads 16 kHz mono, so the vocals are
- * run through it in 20-second chunks, each with a second of audio either
- * side for context.
+ * The model is wav2vec 2.0 "large" (or, on a box that hasn't exported it,
+ * "base") fine-tuned for English speech recognition
+ * (`scripts/export-align-model.sh`); `letters.json` records which one heard
+ * it, so songs heard by an older one are heard again (`listenRunner.ts`).
+ * It reads 16 kHz mono, so the vocals are run through it in 20-second
+ * chunks, each with a second of audio either side for context.
  */
 
 /** The model's letters, in the order of its outputs. `-` is CTC's blank, `|` the gap between words. */
@@ -98,7 +100,12 @@ export const lettersOf = async (audio: Float32Array, run: RunAlign): Promise<Let
 /** Steps of a stored log-probability: an eighth of a nat, down to about -32. */
 const STEPS_PER_NAT = 8
 
+/** The model that heard letters kept before `letters.json` recorded it. */
+export const UNNAMED_ALIGN_MODEL = "wav2vec2-base-960h"
+
 const StoredLetters = Schema.Struct({
+  /** The alignment model that heard them (`model.ts`); `UNNAMED_ALIGN_MODEL` when absent. */
+  model: Schema.optional(Schema.String),
   frameRate: Schema.Finite,
   labels: Schema.String,
   frames: Schema.Int,
@@ -110,12 +117,13 @@ const decodeStored = Schema.decodeUnknownOption(StoredJson)
 const encodeStored = Schema.encodeSync(StoredJson)
 
 /** `letters.json`'s text: a byte a letter a frame, about 360 kB for a four-minute song. */
-export const lettersText = (letters: Letters): string => {
+export const lettersText = (letters: Letters, model: string): string => {
   const bytes = new Uint8Array(letters.logProbs.length)
   for (let i = 0; i < bytes.length; i++) {
     bytes[i] = Math.min(255, Math.max(0, Math.round(-(letters.logProbs[i] ?? 0) * STEPS_PER_NAT)))
   }
   return encodeStored({
+    model,
     frameRate: letters.frameRate,
     labels: LABELS.join(""),
     frames: letters.frames,
@@ -135,3 +143,7 @@ export const lettersFrom = (text: string): Option.Option<Letters> =>
       logProbs: Float32Array.from(bytes, (step) => -step / STEPS_PER_NAT)
     })
   })
+
+/** The alignment model that heard the letters in `letters.json`'s text; none when it is unreadable. */
+export const lettersModelOf = (text: string): Option.Option<string> =>
+  Option.map(decodeStored(text), (stored) => stored.model ?? UNNAMED_ALIGN_MODEL)

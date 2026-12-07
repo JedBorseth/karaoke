@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# Exports the lyrics alignment model: wav2vec 2.0 "base" fine-tuned for
+# Exports the lyrics alignment model: wav2vec 2.0 "large" fine-tuned for
 # English speech recognition on LibriSpeech 960 h (Meta's fairseq weights,
-# MIT, from torchaudio's WAV2VEC2_ASR_BASE_960H bundle), as ONNX. The
+# MIT, from torchaudio's WAV2VEC2_ASR_LARGE_960H bundle), as ONNX. The
 # separation runner runs it with onnxruntime-node (CPU or CUDA EP) on the
 # separated vocals, and the server lines each song's lyrics up with it.
 #
@@ -11,7 +11,7 @@
 #     scripts/export-align-model.sh [<model directory>]
 #
 # The output directory comes from the optional positional argument or
-# $KARAOKE_MODEL_DIR and receives wav2vec2-base-960h-letters.onnx.
+# $KARAOKE_MODEL_DIR and receives wav2vec2-large-960h-letters.onnx (1.3 GB).
 # KARAOKE_EXPORT_WORK_DIR is required: it holds the Python 3.12 venv, the
 # downloaded weights and every cache, so nothing large is written to the
 # repository or the home directory. It can be the same directory as
@@ -23,8 +23,8 @@
 # installing. See scripts/karaoke/README.md.
 set -euo pipefail
 
-name=wav2vec2-base-960h-letters.onnx
-expected_bytes=377826537
+name=wav2vec2-large-960h-letters.onnx
+expected_bytes=1262314070
 required_sha256="${KARAOKE_ALIGN_MODEL_SHA256:-}"
 
 usage() {

@@ -15,8 +15,10 @@ import {
   LETTERS_FILE,
   type Letters,
   lettersFrom,
+  lettersModelOf,
   lettersOf,
   lettersText,
+  UNNAMED_ALIGN_MODEL,
   WORD_GAP
 } from "../src/karaoke/letters.ts"
 import { pitchTrackText } from "../src/karaoke/track.ts"
@@ -82,7 +84,7 @@ describe("the letters", () => {
 
   it("keeps to a byte a letter on disk, and comes back from it", () => {
     const letters = hear(2, [[0.5, "la"]])
-    const back = Option.getOrThrow(lettersFrom(lettersText(letters)))
+    const back = Option.getOrThrow(lettersFrom(lettersText(letters, "wav2vec2-large-960h")))
     assert.strictEqual(back.frames, letters.frames)
     back.logProbs.forEach((value, i) => {
       assert.closeTo(value, Math.max(-255 / 8, letters.logProbs[i] ?? 0), 1 / 16)
@@ -90,11 +92,20 @@ describe("the letters", () => {
   })
 
   it("won't read another model's letters, or a cut-off file", () => {
-    const text = lettersText(hear(1, []))
+    const text = lettersText(hear(1, []), "wav2vec2-large-960h")
     assert.isTrue(Option.isNone(lettersFrom(text.replace('"labels":"-|', '"labels":"_|'))))
     const stored = JSON.parse(text)
     assert.isTrue(Option.isNone(lettersFrom(JSON.stringify({ ...stored, frames: stored.frames + 1 }))))
     assert.isTrue(Option.isNone(lettersFrom("{")))
+  })
+
+  it("records the model that heard them; letters kept before that were base's", () => {
+    const text = lettersText(hear(1, []), "wav2vec2-large-960h")
+    assert.deepStrictEqual(lettersModelOf(text), Option.some("wav2vec2-large-960h"))
+    const { model: _, ...unnamed } = JSON.parse(text)
+    assert.deepStrictEqual(lettersModelOf(JSON.stringify(unnamed)), Option.some(UNNAMED_ALIGN_MODEL))
+    assert.isTrue(Option.isSome(lettersFrom(JSON.stringify(unnamed))))
+    assert.isTrue(Option.isNone(lettersModelOf("{")))
   })
 })
 
@@ -305,7 +316,8 @@ describe("the chart store", () => {
             [1.4, "one more"],
             [4.4, "time again"],
             [7.4, "and again"]
-          ])
+          ]),
+          "wav2vec2-large-960h"
         )
       )
       yield* cache.keep(videoId, 1, "cpu")

@@ -381,4 +381,35 @@ describe("nextJob", () => {
       )
     )
   })
+
+  it("hears a made song's letters again when another alignment model heard them, before its show", () => {
+    const large = "wav2vec2-large-960h"
+    const s = state({
+      queue: ["a", "b", "c"],
+      stored: new Set(["a", "b", "c"]),
+      ready: new Set(["a", "b"]),
+      shown: new Set(["a"]),
+      heardBy: new Map([
+        ["a", large],
+        ["b", "wav2vec2-base-960h"]
+      ])
+    })
+    assert.deepStrictEqual(Option.getOrNull(nextJob(s, 0, true, large)), { _tag: "Listen", videoId: "b" })
+    // Without the show's models, still before the next separation; letters it never had are heard too.
+    assert.deepStrictEqual(Option.getOrNull(nextJob({ ...s, heardBy: new Map([["a", large]]) }, 0, false, large)), {
+      _tag: "Listen",
+      videoId: "b"
+    })
+    // No alignment model now, or the one that heard them: nothing to hear again.
+    assert.deepStrictEqual(Option.getOrNull(nextJob(s, 0, true)), { _tag: "Show", videoId: "b" })
+    const heard = { ...s, heardBy: new Map([...s.heardBy, ["b", large]]) }
+    assert.deepStrictEqual(Option.getOrNull(nextJob(heard, 0, true, large)), { _tag: "Show", videoId: "b" })
+    // A listen that just failed waits, as a show does.
+    const failed = { ...s, listenFailures: new Map([["b", 0]]) }
+    assert.deepStrictEqual(Option.getOrNull(nextJob(failed, 1000, true, large)), { _tag: "Show", videoId: "b" })
+    assert.deepStrictEqual(Option.getOrNull(nextJob(failed, 60 * 60 * 1000, true, large)), {
+      _tag: "Listen",
+      videoId: "b"
+    })
+  })
 })

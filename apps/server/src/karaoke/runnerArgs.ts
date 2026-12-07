@@ -9,6 +9,8 @@ export const RunnerArgs = Schema.Struct({
   model: Schema.String,
   /** The lyrics alignment model, when there is one: the vocals' letters are worked out with it. */
   alignModel: Schema.optional(Schema.String),
+  /** Which alignment model that is (`model.ts`), recorded in `letters.json`. */
+  alignModelName: Schema.optional(Schema.String),
   /** The pitch model (SwiftF0), when there is one: the vocals' pitch is tracked with it, else with YIN. */
   pitchModel: Schema.optional(Schema.String),
   song: Schema.String,
@@ -24,16 +26,18 @@ export type RunnerArgs = typeof RunnerArgs.Type
 export const RunnerArgsJson = Schema.fromJsonString(RunnerArgs)
 
 /**
- * What the server hands the pitch runner (`pitchRunner.ts`): a made
- * track's vocals, tracked again with the pitch model into `out`.
+ * What the server hands the listen runner (`listenRunner.ts`): a made
+ * track's kept vocals, heard again by the pitch model into `pitch`, and/or
+ * by the alignment model into `letters`.
  */
-export const PitchRunnerArgs = Schema.Struct({
-  pitchModel: Schema.String,
+export const ListenRunnerArgs = Schema.Struct({
   vocals: Schema.String,
-  out: Schema.String,
+  pitch: Schema.optional(Schema.Struct({ model: Schema.String, out: Schema.String })),
+  letters: Schema.optional(Schema.Struct({ model: Schema.String, name: Schema.String, out: Schema.String })),
   ffmpeg: Schema.String,
+  device: Device,
   threads: Schema.Int.check(Schema.isGreaterThan(0)),
   maxSeconds: Schema.Finite.check(Schema.isGreaterThan(0))
 })
-export type PitchRunnerArgs = typeof PitchRunnerArgs.Type
-export const PitchRunnerArgsJson = Schema.fromJsonString(PitchRunnerArgs)
+export type ListenRunnerArgs = typeof ListenRunnerArgs.Type
+export const ListenRunnerArgsJson = Schema.fromJsonString(ListenRunnerArgs)

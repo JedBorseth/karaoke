@@ -480,6 +480,9 @@ describe("the kept chart", () => {
       assert.deepStrictEqual(yield* store.chart(videoId), full)
       assert.strictEqual(asked, 2)
       assert.deepStrictEqual(keptChart(kept, 5_000), full)
+      // Made again when asked to (its letters were heard again), though one is kept.
+      assert.deepStrictEqual(yield* store.remake(videoId), full)
+      assert.strictEqual(asked, 3)
     }).pipe(Effect.provide(NodeServices.layer))
   )
 

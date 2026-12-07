@@ -139,7 +139,16 @@ The notes, before and after SwiftF0 and fitting them to the words (`chart-vs-hum
 | Mr. Brightside (2nd) | 59.7 → 65.7 | 75 → 88% | 97.5 → 93.9 |
 | Blinding Lights      | 61.9 → 67.2 | 79 → 94% | 89.7 → 89.9 |
 
-Words against the hand-made charts: 80–94% of theirs within 150 ms of ours, unchanged by it.
+Words against the hand-made charts, within 150 ms of theirs, before and after the "large" alignment model (#54):
+
+| Song                 | ±0.15 s     |
+| -------------------- | ----------- |
+| Don't Stop Believin' | 78.9 → 87.6 |
+| Mr. Brightside       | 88.3 → 91.6 |
+| Mr. Brightside (2nd) | 93.0 → 94.4 |
+| Blinding Lights      | 87.7 → 88.2 |
+
+Against Whisper, ±0.15 s: Moon 62 → 64%, Mr. Brightside 63 → 70%, Don't Stop Believin' 49 → 56%, Blinding Lights 68 → 70%; words over 1.5 s off, 16 → 12 across the four. `LARGE_LV60K_960H` did worse than "large" (Blinding Lights 81%, ten words over 1.5 s off), and averaging base's and large's letters worse still.
 
 The words against Whisper, before and after the whole-song alignment (`align.ts`):
 
@@ -150,7 +159,7 @@ The words against Whisper, before and after the whole-song alignment (`align.ts`
 | Don't Stop Believin'       | 74% → 77% | 6 → 4  | 0       |
 | Blinding Lights (held out) | 81% → 84% | 2 → 2  | 11 → 0  |
 
-A Moon take: display sync +33 ms median (p90 +54). What's left is mostly the letter model: through a long held note ("niiight") it hears little, so a word there can land a second late. A larger alignment model would fix that; the onset bonus only nudges it.
+A Moon take: display sync +33 ms median (p90 +54). What's left is mostly the letter model: through a long held note ("niiight") it hears little, so a word there can land a second late. "large" helped; the onset bonus only nudges it.
 
 ## When it's done
 
