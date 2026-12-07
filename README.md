@@ -319,7 +319,10 @@ of main memory.
 2. **GPU (optional)**: needs an NVIDIA driver for CUDA 12 (525 or newer).
    `pnpm install` downloads onnxruntime-node's CUDA execution provider on
    Linux x64 (set `ONNXRUNTIME_NODE_INSTALL=skip` to leave it out, as CI
-   does). Install the CUDA 12 runtime and cuDNN 9 libraries it loads,
+   does). pnpm can restore onnxruntime-node from its cache without the
+   provider, so the install checks for it afterwards and downloads it when
+   it's missing; `node apps/server/scripts/onnxruntime-cuda.ts` does the same
+   by hand. Install the CUDA 12 runtime and cuDNN 9 libraries it loads,
    user-level, as NVIDIA's pip wheels:
 
    ```sh
@@ -327,9 +330,17 @@ of main memory.
    KARAOKE_CUDA_DIR=/path/to/cuda-libs pnpm start
    ```
 
+   `pnpm start` runs the server in `apps/server`, so relative paths in
+   `KARAOKE_DATA_DIR`, `KARAOKE_MODEL_PATH` and `KARAOKE_CUDA_DIR` start
+   there; absolute paths are simplest.
+
    The server logs the device it picked (`Vocal separation runs on cuda:1
-   (…)`) and the device that made each track. Set `KARAOKE_DEVICE=cpu` to
-   keep the GPU free.
+   (…)`) and the device that made each track (`Separated the vocals in 60 s
+   on cuda:1`). It warns at startup when the CUDA provider is missing, and
+   on the first song when the GPU can't load the model (`Vocal separation
+   fell back to the CPU`, usually missing CUDA or cuDNN libraries); either
+   way songs are separated on the CPU. Set `KARAOKE_DEVICE=cpu` to keep the
+   GPU free.
 
 ### Lyrics alignment
 

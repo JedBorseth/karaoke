@@ -194,7 +194,11 @@ describe("TvShell", () => {
         .expect(Locator.inside(nowSinging, Locator.text("Paused")))
         .toExist()
         .loaded("queue", queueState([jed, josh], { _tag: "Results", entry: jed, take: 1, until: 90_000 }))
+        // The song is over: its lines don't start over behind the results.
+        .expectMount(idleMount)
         .expect(Locator.text("Nice one, Jed!"))
+        .toExist()
+        .expect(Locator.inside(lyricsPanel, Locator.text(idleLyric)))
         .toExist()
         // Jed is still on stage, so only Josh is waiting.
         .expect(Locator.inside(upNext, Locator.tag("li")))
@@ -371,18 +375,26 @@ describe("TvShell", () => {
     })
   )
 
-  it.effect("caps the up-next list", () =>
+  it.effect("caps the up-next list, to the next singer while someone sings", () =>
     Effect.gen(function* () {
       const singers = ["A", "B", "C", "D", "E", "F", "G", "H"]
+      const queued = singers.map((singer) => entry(singer, singer, africa))
       const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
       s.expectMount(idleMount)
+        .loaded("playback", idle)
+        .loaded("queue", queueState(queued))
+        // Nobody on stage: A to E are shown; F to H are summarized.
+        .expect(Locator.inside(upNext, Locator.tag("li")))
+        .toHaveCount(6)
+        .expect(Locator.inside(upNext, Locator.text("+3 more")))
+        .toExist()
         .loaded("playback", playing("A"))
-        .loaded("queue", singing(singers.map((singer) => entry(singer, singer, africa))))
+        .loaded("queue", singing(queued))
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
         .loadFailed("chart", "NotReady")
-        // A sings; B to F are shown; G and H are summarized.
-        .expect(Locator.inside(upNext, Locator.text("+2 more")))
+        // A sings; the lanes and lyrics need the room, so only B is shown.
+        .expect(Locator.inside(upNext, Locator.text("+6 more")))
         .toExist()
     })
   )

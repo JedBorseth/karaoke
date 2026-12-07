@@ -11,7 +11,8 @@
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "pnpm -r test",
-    "check": "pnpm typecheck && pnpm lint && pnpm test"
+    "check": "pnpm typecheck && pnpm lint && pnpm test",
+    "postinstall": "node apps/server/scripts/onnxruntime-cuda.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.10"

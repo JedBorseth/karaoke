@@ -24,6 +24,8 @@ class FakePlayer extends Context.Service<
   FakePlayer,
   {
     readonly commands: Array<string>
+    /** Songs cued to load during a count-in, apart from the commands that play them. */
+    readonly cues: Array<string>
     readonly events: PubSub.PubSub<PlayerEvent>
     position: number
     failNextPlay: boolean
@@ -32,7 +34,7 @@ class FakePlayer extends Context.Service<
   static readonly layer = Layer.effect(
     FakePlayer,
     Effect.map(PubSub.unbounded<PlayerEvent>(), (events) =>
-      FakePlayer.of({ commands: [], events, position: 0, failNextPlay: false })
+      FakePlayer.of({ commands: [], cues: [], events, position: 0, failNextPlay: false })
     )
   )
 
@@ -49,6 +51,8 @@ class FakePlayer extends Context.Service<
             fake.failNextPlay = false
             return Effect.fail(new PlaybackFailed({ reason: "autoplay blocked" }))
           }),
+        cue: ({ videoId, keyShift }, startsAt) =>
+          Effect.sync(() => fake.cues.push(`cue ${videoId}${keyShift === 0 ? "" : ` key ${keyShift}`} at ${startsAt}`)),
         pause: record("pause"),
         resume: record("resume"),
         seek: (seconds) => record(`seek ${seconds}`),
@@ -135,7 +139,10 @@ describe("StageDirector", () => {
       const fake = yield* FakePlayer
       const reports = yield* collectReports
       const following = yield* Effect.forkChild(director.follow(countIn))
-      yield* TestClock.adjust(7_999)
+      yield* TestClock.adjust(1)
+      // The song loads during the count-in, to start when it ends.
+      assert.deepStrictEqual(fake.cues, [`cue ${jed.song.videoId} at 8000`])
+      yield* TestClock.adjust(7_998)
       assert.deepStrictEqual(fake.commands, [])
       yield* TestClock.adjust(1)
       yield* Fiber.join(following)
@@ -155,6 +162,7 @@ describe("StageDirector", () => {
       const following = yield* Effect.forkChild(director.follow({ ...countIn, keyShift: 2 }))
       yield* TestClock.adjust(8_000)
       yield* Fiber.join(following)
+      assert.deepStrictEqual(fake.cues, [`cue ${jed.song.videoId} key 2 at 8000`])
       assert.deepStrictEqual(fake.commands, [`play ${jed.song.videoId} 0 key 2`])
     }).pipe(Effect.provide(TestLayer))
   )

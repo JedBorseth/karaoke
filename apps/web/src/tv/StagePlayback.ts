@@ -45,6 +45,12 @@ export class StagePlayer extends Context.Service<
   {
     /** Load a song and play it, replacing whatever was loaded. Done once it plays. */
     readonly play: (track: StageTrack) => Effect.Effect<void, PlaybackFailed>
+    /**
+     * Start loading a song now, to play at `startsAt` (epoch ms), so a
+     * count-in hides its download. `play` with the same track then waits for
+     * it rather than loading it again. Returns at once.
+     */
+    readonly cue: (track: StageTrack, startsAt: number) => Effect.Effect<void>
     readonly pause: Effect.Effect<void>
     readonly resume: Effect.Effect<void, PlaybackFailed>
     readonly seek: (seconds: number) => Effect.Effect<void>
@@ -75,6 +81,8 @@ export class StagePlayer extends Context.Service<
               return yield* new PlaybackFailed({ reason: outcome.value.reason })
             }
           }),
+        cue: ({ trackId, videoId, keyShift, fromSeconds }, startsAt) =>
+          engine.play({ trackId, videoId, keyShift, startAtSeconds: fromSeconds, startsAtEpochMs: startsAt }),
         pause: engine.pause,
         resume: engine.resume,
         seek: engine.seek,
@@ -281,7 +289,17 @@ export class StageDirector extends Context.Service<
             loaded = { entryId: cue.entryId, take: cue.take, started: false, paused: cue.paused, done: false }
           }
           if (cue.countIn) {
-            // Wait out the count-in; a new cue interrupts the wait.
+            // Load the song during the count-in, so it starts on the beat, then
+            // wait the count-in out; a new cue interrupts the wait.
+            yield* player.cue(
+              {
+                trackId: trackIdOf(cue.entryId, cue.take),
+                videoId: cue.videoId,
+                keyShift: cue.keyShift,
+                fromSeconds: 0
+              },
+              cue.at
+            )
             const now = yield* Clock.currentTimeMillis
             yield* Effect.sleep(Math.max(0, cue.at - now))
           }

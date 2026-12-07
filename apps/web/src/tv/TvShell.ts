@@ -32,8 +32,13 @@ import { TvJoin } from "./TvJoin.ts"
 import { TvMicPanel } from "./TvMicPanel.ts"
 import { TvVisuals } from "./visuals/TvVisuals.ts"
 
-/** How many singers after the current one fit on screen. */
+/** How many singers in line fit on screen while the stage is open. */
 const upNextShown = 5
+/**
+ * While someone is on stage the lanes and lyrics need the room, so the
+ * up-next list shrinks to the next singer on one line.
+ */
+const upNextShownOnStage = 1
 
 /** What the lyrics panel says while nobody is singing. */
 export const idleLyric = "Grab a mic and sing it loud"
@@ -78,24 +83,40 @@ type H = Html.H<TvShellMessage>
 /** Whole seconds left in a count-in, from 1 up; 0 once it's over. */
 export const countdownSeconds = (startsAt: number, now: number) => Math.max(0, Math.ceil((startsAt - now) / 1000))
 
-const SongCard = (h: H, entry: QueueEntry) =>
-  h.div
-    .class("mt-4 flex items-center gap-8")
-    .children(
-      entry.song.artworkUrl !== undefined &&
-        h.img.attrs({ src: entry.song.artworkUrl, alt: "" }).class("h-40 w-40 shrink-0 rounded-2xl object-cover"),
-      h.div
-        .class("min-w-0 flex-1")
-        .children(
-          h.h2.class("truncate text-8xl font-black text-spot").children(entry.singer),
-          h.p.class("mt-4 truncate text-5xl font-bold").children(entry.song.title),
-          h.p.class("mt-2 truncate text-4xl text-white/70").children(songByline(entry.song)),
-          entry.keyShift !== 0 &&
-            h.p
-              .class("mt-4 inline-block rounded-full bg-glow/30 px-6 py-1 text-3xl font-bold")
-              .children(keyLabel(entry.keyShift))
-        )
-    )
+/**
+ * Who's on stage and their song, kept compact so the lanes and the lyrics
+ * fit under it on a 1080p screen. The count-in, and the cheer once the
+ * song is over, sit on its right.
+ */
+const SongCard = (h: H, stage: Exclude<Stage, { readonly _tag: "Idle" }>, now: number | null) => {
+  const { entry } = stage
+  return h.div.class("mt-4 flex items-center gap-8").children(
+    entry.song.artworkUrl !== undefined &&
+      h.img.attrs({ src: entry.song.artworkUrl, alt: "" }).class("h-32 w-32 shrink-0 rounded-2xl object-cover"),
+    h.div
+      .class("min-w-0 flex-1")
+      .children(
+        h.h2.class("truncate text-7xl font-black text-spot").children(entry.singer),
+        h.p.class("mt-2 truncate text-4xl font-bold").children(entry.song.title),
+        h.div
+          .class("mt-2 flex min-w-0 items-center gap-6")
+          .children(
+            h.p.class("min-w-0 truncate text-3xl text-white/70").children(songByline(entry.song)),
+            entry.keyShift !== 0 &&
+              h.p
+                .class("shrink-0 rounded-full bg-glow/30 px-5 py-0.5 text-2xl font-bold")
+                .children(keyLabel(entry.keyShift))
+          )
+      ),
+    stage._tag === "CountIn" &&
+      now !== null &&
+      h.p
+        .attrs({ role: "timer", "aria-label": "Count-in" })
+        .class("shrink-0 text-9xl font-black text-glow tabular-nums")
+        .children(String(countdownSeconds(stage.startsAt, now))),
+    stage._tag === "Results" && h.p.class("shrink-0 text-5xl font-bold").children(`Nice one, ${stage.entry.singer}!`)
+  )
+}
 
 const stageLabel = (stage: Stage) => {
   switch (stage._tag) {
@@ -135,29 +156,21 @@ const NowSinging = (h: H, state: QueueState, now: number | null) => {
           state.entries[0] !== undefined &&
             h.p.class("mt-4").children(Prep(h, "text-4xl", prepLabel(state.entries[0].prep)))
         )
-      : h.div.children(
-          SongCard(h, stage.entry),
-          stage._tag === "CountIn" &&
-            now !== null &&
-            h.p
-              .attrs({ role: "timer", "aria-label": "Count-in" })
-              .class("mt-6 text-9xl font-black text-glow tabular-nums")
-              .children(String(countdownSeconds(stage.startsAt, now))),
-          stage._tag === "Results" && h.p.class("mt-6 text-5xl font-bold").children(`Nice one, ${stage.entry.singer}!`)
-        )
+      : SongCard(h, stage, now)
   )
 }
 
-const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>) =>
-  h.section.attr("aria-labelledby", "up-next-heading").children(
+const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>, onStage: boolean) => {
+  const shown = onStage ? upNextShownOnStage : upNextShown
+  return h.section.attr("aria-labelledby", "up-next-heading").children(
     h.h2
       .attr("id", "up-next-heading")
       .class("text-2xl font-bold tracking-[0.3em] text-white/60 uppercase")
       .children("Up next"),
     entries.length === 0
-      ? h.p.class("mt-4 text-3xl text-white/50").children("Nobody yet")
-      : h.ol.class("mt-4 flex flex-col gap-3").children(
-          entries.slice(0, upNextShown).map((entry, index) =>
+      ? h.p.class("mt-3 text-3xl text-white/50").children("Nobody yet")
+      : h.ol.class("mt-3 flex flex-col gap-3").children(
+          entries.slice(0, shown).map((entry, index) =>
             h.li
               .key(entry.id)
               .class("flex items-center gap-6 text-4xl")
@@ -174,10 +187,11 @@ const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>) =>
                 Prep(h, "ml-auto text-2xl", prepLabel(entry.prep))
               )
           ),
-          entries.length > upNextShown &&
-            h.li.class("pl-18 text-3xl text-white/50").children(`+${entries.length - upNextShown} more`)
+          entries.length > shown &&
+            h.li.class("pl-18 text-3xl text-white/50").children(`+${entries.length - shown} more`)
         )
   )
+}
 
 const formatOffset = (ms: number) => `${ms > 0 ? "+" : ""}${ms} ms`
 
@@ -208,8 +222,11 @@ const LyricLines = (h: H, lines: ReadonlyArray<TimedLine>) =>
       )
     )
 
-/** The engine's state in a few words, or nothing while it plays normally. */
-const playbackNote = (status: EngineStatus | undefined, entry: QueueEntry): string | undefined => {
+/**
+ * The engine's state in a few words, or nothing while it plays normally (or
+ * loads during the count-in, which is what the count-in is for).
+ */
+const playbackNote = (status: EngineStatus | undefined, entry: QueueEntry, countingIn: boolean): string | undefined => {
   if (status === undefined) return undefined
   if (status.suspended) return "Press any key or click to turn the sound on"
   const { playback } = status
@@ -223,7 +240,7 @@ const playbackNote = (status: EngineStatus | undefined, entry: QueueEntry): stri
   }
   switch (playback._tag) {
     case "Loading":
-      return "Getting the song ready…"
+      return countingIn ? undefined : "Getting the song ready…"
     case "Paused":
       return "Paused"
     case "Failed":
@@ -254,14 +271,15 @@ const LyricsPanel = (
     readonly lyrics: AsyncResult.AsyncResult<Lyrics, SongLyricsError>
     readonly chart: AsyncResult.AsyncResult<Chart, SongChartError>
     readonly status: EngineStatus | undefined
+    readonly countingIn: boolean
   }
 ) => {
-  const { entry, lyrics, chart, status } = options
+  const { entry, lyrics, chart, status, countingIn } = options
   const lines = entry === undefined ? [] : lyricLinesOf(entry, lyrics, chart)
-  const note = entry === undefined ? undefined : playbackNote(status, entry)
+  const note = entry === undefined ? undefined : playbackNote(status, entry, countingIn)
   return h.section
     .attr("aria-label", "Lyrics")
-    .class("lyrics-panel flex flex-col gap-6 rounded-3xl bg-panel/80 px-12 py-10")
+    .class("lyrics-panel flex flex-col gap-6 rounded-3xl bg-panel/80 px-12 py-8")
     .onMount(FollowSongClock({ videoId: entry?.song.videoId ?? null, lines }))
     .children(
       h.div.class("lyrics-window").children(
@@ -317,6 +335,12 @@ export const scoringKeyShift = (status: EngineStatus | undefined, stage: Stage):
 /** The entry on stage, once the live state has arrived. */
 const onStageOf = (result: AsyncResult.AsyncResult<QueueState, never>): QueueEntry | undefined =>
   AsyncResult.isSuccess(result) ? onStage(result.value.session.stage) : undefined
+
+const isCountingIn = (result: AsyncResult.AsyncResult<QueueState, never>): boolean =>
+  AsyncResult.isSuccess(result) && result.value.session.stage._tag === "CountIn"
+
+const isSongOver = (result: AsyncResult.AsyncResult<QueueState, never>): boolean =>
+  AsyncResult.isSuccess(result) && result.value.session.stage._tag === "Results"
 
 const statusOf = (result: AsyncResult.AsyncResult<EngineStatus, never>): EngineStatus | undefined =>
   AsyncResult.isSuccess(result) ? result.value : undefined
@@ -403,23 +427,33 @@ export const TvShellNoDeps = Html.component({
     const status = statusOf(h.queries.playback)
     return h.main.class("flex h-dvh cursor-none gap-12 overflow-hidden p-12").children(
       Visuals(h, current),
-      h.div.class("flex min-w-0 flex-1 flex-col gap-10").children(
-        AsyncResult.match(h.queries.queue, {
-          onInitial: () => h.p.class("text-5xl text-white/60").children("Connecting to the karaoke server…"),
-          onFailure: () =>
-            h.p.attr("role", "alert").class("text-5xl text-red-200").children("Lost the karaoke server. Retrying…"),
-          onSuccess: ({ value: state }) =>
-            h.div.class("flex flex-col gap-10").children(
-              NowSinging(h, state, model.now),
-              TvScoring(h, {
-                props: { stage: state.session.stage, keyShift: scoringKeyShift(status, state.session.stage) }
-              }),
-              UpNext(h, upNext(state))
-            )
-        }),
-        h.div
-          .class("mt-auto")
-          .children(LyricsPanel(h, { entry: current, lyrics: h.queries.lyrics, chart: h.queries.chart, status }))
+      h.div.class("flex min-w-0 flex-1 flex-col gap-8").children(
+        // Takes what the lyrics leave, and clips rather than pushing them off screen.
+        h.div.class("min-h-0 flex-1 overflow-hidden").children(
+          AsyncResult.match(h.queries.queue, {
+            onInitial: () => h.p.class("text-5xl text-white/60").children("Connecting to the karaoke server…"),
+            onFailure: () =>
+              h.p.attr("role", "alert").class("text-5xl text-red-200").children("Lost the karaoke server. Retrying…"),
+            onSuccess: ({ value: state }) =>
+              h.div.class("flex flex-col gap-8").children(
+                NowSinging(h, state, model.now),
+                TvScoring(h, {
+                  props: { stage: state.session.stage, keyShift: scoringKeyShift(status, state.session.stage) }
+                }),
+                UpNext(h, upNext(state), state.session.stage._tag !== "Idle")
+              )
+          })
+        ),
+        h.div.class("shrink-0").children(
+          LyricsPanel(h, {
+            // Once the song is over its lines are done: the panel goes back to its idle words.
+            entry: isSongOver(h.queries.queue) ? undefined : current,
+            lyrics: h.queries.lyrics,
+            chart: h.queries.chart,
+            status,
+            countingIn: isCountingIn(h.queries.queue)
+          })
+        )
       ),
       TvJoin(h, { props: { joinUrl: h.props.joinUrl } }),
       TvMicPanel(h, {}),

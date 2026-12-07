@@ -1,5 +1,5 @@
 import { Loudness, type SongId } from "@karaoke/api"
-import { Context, Data, Effect, Fiber, FiberHandle, Layer, Option, PubSub, Schema, Stream } from "effect"
+import { Clock, Context, Data, Effect, Fiber, FiberHandle, Layer, Option, PubSub, Schema, Stream } from "effect"
 import { HttpClient, type HttpClientError, HttpClientResponse } from "effect/http"
 import { KeyValueStore } from "effect/persistence"
 import { AudioOutput } from "../../audio/AudioOutput.ts"
@@ -312,6 +312,11 @@ const makeBrowser = Effect.gen(function* () {
         Effect.timeoutOption(loudnessGraceTime),
         Effect.map(Option.getOrElse(() => 1))
       )
+      // Cued during a count-in: loaded early, it waits for the count-in to end.
+      if (request.startsAtEpochMs !== undefined) {
+        const wait = request.startsAtEpochMs - (yield* Clock.currentTimeMillis)
+        if (wait > 0) yield* Effect.sleep(wait)
+      }
       yield* Effect.sync(() => {
         music.gain.setValueAtTime(factor, context.currentTime)
         track = { trackId: request.trackId, videoId: request.videoId, source, keyShift, buffer }
