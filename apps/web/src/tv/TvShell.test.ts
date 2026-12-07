@@ -375,7 +375,7 @@ describe("TvShell", () => {
     })
   )
 
-  it.effect("caps the up-next list, to the next singer while someone sings", () =>
+  it.effect("caps the up-next list in the side column, singing or not", () =>
     Effect.gen(function* () {
       const singers = ["A", "B", "C", "D", "E", "F", "G", "H"]
       const queued = singers.map((singer) => entry(singer, singer, africa))
@@ -383,18 +383,20 @@ describe("TvShell", () => {
       s.expectMount(idleMount)
         .loaded("playback", idle)
         .loaded("queue", queueState(queued))
-        // Nobody on stage: A to E are shown; F to H are summarized.
+        // Nobody on stage: A to C are shown; D to H are summarized.
         .expect(Locator.inside(upNext, Locator.tag("li")))
-        .toHaveCount(6)
-        .expect(Locator.inside(upNext, Locator.text("+3 more")))
+        .toHaveCount(4)
+        .expect(Locator.inside(upNext, Locator.text("+5 more")))
         .toExist()
         .loaded("playback", playing("A"))
         .loaded("queue", singing(queued))
         .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
         .loadFailed("lyrics", "NotFound")
         .loadFailed("chart", "NotReady")
-        // A sings; the lanes and lyrics need the room, so only B is shown.
-        .expect(Locator.inside(upNext, Locator.text("+6 more")))
+        // A sings: the list sits beside the lyrics, not above them, so B to D still show.
+        .expect(Locator.inside(upNext, Locator.tag("li")))
+        .toHaveCount(4)
+        .expect(Locator.inside(upNext, Locator.text("+4 more")))
         .toExist()
     })
   )

@@ -47,11 +47,13 @@ body {
  * The TV's lyrics panel (src/tv/TvShell.ts). FollowSongClock marks each line
  * past, active or next, and slides the list so the line being sung sits near
  * the top of the window: the sung line springs to full size and brightness,
- * the lines already sung dim further than the ones to come.
+ * the lines already sung dim further than the ones to come. The window takes
+ * all the height the panel has, and never less than two lines.
  */
 .lyrics-window {
   position: relative;
-  height: 14rem;
+  flex: 1 1 0;
+  min-height: 14rem;
   overflow: hidden;
 }
 
@@ -80,6 +82,11 @@ body {
 
 .lyric-line[data-state="past"] {
   opacity: 0.3;
+}
+
+/* The TV's up-next column fades out the singers it has no room for. */
+.up-next-list {
+  mask-image: linear-gradient(to bottom, black calc(100% - 2rem), transparent);
 }
 
 /* FollowSongClock sets --song-progress on the panel. */
