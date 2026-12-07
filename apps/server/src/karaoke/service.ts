@@ -82,8 +82,6 @@ const MODEL_RETRY_MS = 60 * 1000
  */
 const DEFAULT_MIN_FREE_BYTES = 3 * 1024 * 1024 * 1024
 const MEMORY_POLL = Duration.seconds(15)
-/** About ten megabytes a song: a few hundred songs. */
-const DEFAULT_MAX_BYTES = 2 * 1024 * 1024 * 1024
 /** Four threads measured as fast as more, and leave the box room. */
 const DEFAULT_THREADS = 4
 const NVIDIA_SMI_TIMEOUT = Duration.seconds(10)
@@ -184,7 +182,10 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         Config.withDefault(path.join(dataDir, "models", ALIGN_MODEL.fileName))
       )
     )
-    const maxBytes = yield* Config.Number("KARAOKE_CACHE_MAX_BYTES").pipe(Config.withDefault(DEFAULT_MAX_BYTES))
+    const maxBytes = yield* Config.Number("KARAOKE_CACHE_MAX_BYTES").pipe(
+      // No limit unless one is set: a made track (about 10 MB a song) is kept for good.
+      Config.withDefault(Number.POSITIVE_INFINITY)
+    )
     const minFreeBytes = yield* Config.Number("KARAOKE_MIN_FREE_BYTES").pipe(Config.withDefault(DEFAULT_MIN_FREE_BYTES))
     const threads = yield* Config.Int("KARAOKE_THREADS").pipe(Config.withDefault(DEFAULT_THREADS))
     const ffmpeg = yield* Config.String("FFMPEG_PATH").pipe(Config.withDefault("ffmpeg"))

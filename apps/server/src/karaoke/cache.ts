@@ -10,9 +10,9 @@ import { dropStrayTemps, isTemp, type TempOwner, tempPath, thisProcess } from ".
  * it. The song's chart (`chart.json`) is added to a made track's folder.
  * A track being made goes in a folder of the server process's own
  * (`<videoId>.<pid>-<token>.part/`, see `temp.ts`) and becomes `<videoId>/`
- * in one rename. The folders are kept under a size cap, the least recently
- * used dropped first (`track.json`'s modification time marks the last use),
- * and songs still in the queue are never dropped.
+ * in one rename. Made tracks are kept for good, unless a size cap is set:
+ * then the least recently used are dropped first (`track.json`'s
+ * modification time marks the last use), and songs still in the queue never.
  */
 
 /**
@@ -168,6 +168,7 @@ export const makeKaraokeCache = (
 
   const evict = (protectedIds: ReadonlySet<string>) =>
     Effect.gen(function* () {
+      if (maxBytes === Number.POSITIVE_INFINITY) return []
       const names = Arr.filter(yield* fs.readDirectory(directory), (name) => !isTemp(name))
       const tracks = yield* Effect.forEach(names, (videoId) =>
         Effect.gen(function* () {

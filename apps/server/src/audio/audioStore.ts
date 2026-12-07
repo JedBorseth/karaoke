@@ -24,10 +24,11 @@ import { pump, responseLength, SongDownload } from "./songDownload.ts"
 
 /*
  * Every song any player asks for is downloaded whole, once, into a disk
- * cache. Players can start on the first bytes while it downloads; after
- * that it plays straight from disk. When the cache passes its size limit,
+ * cache, and kept for good. Players can start on the first bytes while it
+ * downloads; after that it plays straight from disk. Only with a size limit
+ * set (`AUDIO_CACHE_MAX_BYTES`) are songs dropped, once the cache passes it:
  * songs played once or twice go before favorites, oldest first, and the
- * songs about to play are never dropped.
+ * songs about to play never.
  */
 
 /** Where a player reads a song from. */
@@ -53,7 +54,6 @@ export class AudioStore extends Context.Service<
   }
 >()("karaoke/AudioStore") {}
 
-const DEFAULT_MAX_BYTES = 1024 * 1024 * 1024
 /** Evicting stops once the cache is this far under its limit. */
 const EVICT_TO_FRACTION = 0.9
 /** A song played this many times is a favorite. */
@@ -144,7 +144,10 @@ export const AudioStoreLive = Layer.effect(AudioStore)(
     const audioSource = yield* AudioSource
     const dataDir = yield* Config.String("KARAOKE_DATA_DIR").pipe(Config.withDefault("./data"))
     const directory = path.resolve(dataDir, "audio")
-    const maxBytes = yield* Config.Number("AUDIO_CACHE_MAX_BYTES").pipe(Config.withDefault(DEFAULT_MAX_BYTES))
+    const maxBytes = yield* Config.Number("AUDIO_CACHE_MAX_BYTES").pipe(
+      // No limit unless one is set: a downloaded song is kept for good.
+      Config.withDefault(Number.POSITIVE_INFINITY)
+    )
     yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.orDie)
 
     const indexPath = path.join(directory, INDEX_FILE)
@@ -184,6 +187,7 @@ export const AudioStoreLive = Layer.effect(AudioStore)(
     )
 
     const evict = Effect.gen(function* () {
+      if (maxBytes === Number.POSITIVE_INFINITY) return
       const names = yield* fs.readDirectory(directory)
       const songs = yield* Effect.forEach(
         Arr.filter(names, (name) => name.endsWith(EXTENSION)),
