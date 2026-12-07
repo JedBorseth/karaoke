@@ -187,7 +187,8 @@ export const drawStage = (
       }
     }
     const take = takeNow()
-    const position = positionAt(performanceNow)
+    // The song where it is now, not when the frame began: the callbacks before this one can take a while.
+    const position = positionAt(performance.now())
     const drawing = take !== undefined && take.key === trackId ? take : undefined
     // Counting in, the stage waits at the song's start.
     const seconds = position !== undefined && position.trackId === trackId ? position.seconds : 0

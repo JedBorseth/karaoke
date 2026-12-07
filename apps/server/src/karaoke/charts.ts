@@ -21,7 +21,7 @@ import { pitchTrackOf } from "./track.ts"
  */
 
 /** Changes when charts come out differently, so kept ones are made again. */
-export const CHART_VERSION = 2
+export const CHART_VERSION = 3
 
 export const CHART_FILE = "chart.json"
 export const PITCH_FILE = "pitch.json"

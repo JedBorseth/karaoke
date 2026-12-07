@@ -87,8 +87,11 @@ const follow = (node: HTMLElement, positionAt: (performanceNow: number) => SongP
     list.style.transform = `translateY(${Math.round(height * anchor - top)}px)`
   }
 
-  const tick = (now: number) => {
+  const tick = () => {
     frame = requestAnimationFrame(tick)
+    // The clock when the frame is drawn, not when it began (the rAF timestamp):
+    // the callbacks before this one (the light show, the stage) can take a while.
+    const now = performance.now()
     // The view may have redrawn the rows since the last frame.
     if (rows.list === null || !rows.list.isConnected || rows.lines.some(({ row }) => !row.isConnected)) {
       rows = findRows(node)

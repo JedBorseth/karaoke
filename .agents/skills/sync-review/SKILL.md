@@ -1,0 +1,125 @@
+---
+
+name: sync-review
+description: The feedback loop for lyric timing and TV sync. Scores every chart's word timings against an independent hearing of the vocals (Whisper), records a real take on the TV headlessly, and reviews it (what the screen lit against what the video plays, plus contact sheets of every line). Use for any change to lyric alignment, charts, the song clock or the TV's lyrics and notes (align.ts, chart.ts, LyricTiming, FollowSongClock, stageCanvas), when asked to demo, record or "watch" a song, or when someone says the lyrics are out of sync.
+---
+
+# Sync review
+
+Two loops, one fast and one slow. Run the fast one on every change to how words are timed; run the slow one before you ship, and whenever you need to see what a singer sees.
+
+1. **Score the charts** (seconds): `apps/server/scripts/sync-score.ts` charts each corpus song again with the code as it is now and holds its words against Whisper's.
+2. **Record and review a take** (about 5 minutes a song): the TV plays the song headlessly with the song's own vocals as the singer, and `review.py` checks what was on screen against what the video plays.
+
+The scripts are in `scripts/` next to this file. Paths below: `$SKILL` is this directory, `$WORK` is a scratch directory of yours (your scratchpad), `$DATA` your own server data dir.
+
+## Ground rules
+
+- Other agents run karaoke servers on this machine too. **Never use port 3417 or someone else's data dir, and never `pkill -f "node src/main.ts"`**: it kills their servers. Run your own on another port (3419 here) with your own `$DATA`, and stop it by its PID: `kill $(ss -ltnp | grep ':3419 ' | grep -o 'pid=[0-9]*' | cut -d= -f2)`.
+- Queue songs only on your own server.
+- A change that moves word times must bump `CHART_VERSION` in `apps/server/src/karaoke/charts.ts`, or kept charts are served as they were.
+- Keep one corpus song you don't tune on, and report its numbers too.
+- Put the before/after score table in the PR.
+
+## One-time setup
+
+```sh
+# Your own data dir: copy what a song needs, link the models (they're big).
+mkdir -p $DATA/karaoke
+cp -al <a data dir with models>/models $DATA/models    # or export them: scripts/export-*.sh
+(cd apps/server && PORT=3419 KARAOKE_DATA_DIR=$DATA KARAOKE_DEVICE=cpu setsid nohup node src/main.ts > $WORK/server.log 2>&1 &)
+
+# Whisper, for the reference timings (CPU is fine: about 2 minutes a song with large-v3).
+uv venv -p 3.12 $WORK/evalenv && VIRTUAL_ENV=$WORK/evalenv uv pip install faster-whisper numpy
+
+# The recorder. Playwright's own Chromium can't decode AAC, so the TV couldn't play the
+# tracks: use Chrome for Testing's headless shell. It needs libnss3/libnspr4; if they're
+# missing, unpack them instead of installing system-wide.
+mkdir -p $WORK/rec && cp $SKILL/scripts/* $WORK/rec/ && (cd $WORK/rec && npm init -y && npm i playwright-core@1.49.1)
+(cd $WORK/rec && npx @puppeteer/browsers install chrome-headless-shell@stable)
+(cd $WORK/libs && apt-get download libnss3 libnspr4 && for f in *.deb; do dpkg -x $f root; done)
+export CH=$(find $WORK/rec -name chrome-headless-shell -type f) LD_LIBRARY_PATH=$WORK/libs/root/usr/lib/x86_64-linux-gnu
+pnpm --filter @karaoke/web build   # the server serves the built TV
+```
+
+## The corpus
+
+A corpus song is `$WORK/eval/<videoId>/` with `lyrics.json` and `whisper.json`, and its prep output (`pitch.json`, `letters.json`, `vocals.m4a`) in `$DATA/karaoke/<videoId>/`.
+
+```sh
+id=$(curl -s "localhost:3419/songs?search=moon%20kanye%20west" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["videoId"])')
+curl -s -X POST localhost:3419/queue -H 'content-type: application/json' -d "{\"singer\":\"Eval\",\"songId\":\"$id\"}"
+# Wait for $DATA/karaoke/$id/letters.json (about 2 minutes) and show.json (2 more) to appear.
+mkdir -p $WORK/eval/$id && curl -s localhost:3419/lyrics/$id > $WORK/eval/$id/lyrics.json
+HF_HOME=$WORK/hf $WORK/evalenv/bin/python -I $SKILL/scripts/whisper_words.py $DATA/karaoke/$id/vocals.m4a $WORK/eval/$id/whisper.json
+```
+
+Pick songs that break things: repeated chorus lines (Moon, `NGywD7LVnGY`), backing vocals in parentheses (Moon, Blinding Lights `J7p4bzqLvCw`), fast dense verses and abbreviations (Mr. Brightside `m2zUrruKjDQ`), long held notes (Don't Stop Believin' `mM3Vmn4pdog`).
+
+## 1. Score the charts
+
+```sh
+node apps/server/scripts/sync-score.ts $DATA $WORK/eval            # the table
+node apps/server/scripts/sync-score.ts $DATA $WORK/eval <id> --words   # every word: start, and its gap from Whisper ("!" past 0.6 s)
+```
+
+| Column              | Means                                              | Good                                     |
+| ------------------- | -------------------------------------------------- | ---------------------------------------- |
+| matched             | chart words found among Whisper's, by spelling     | as high as the lyrics allow              |
+| bias                | median chart minus Whisper start                   | about +0.2 s: Whisper starts words early |
+| ±0.15 / ±0.3 / ±0.6 | matched words within that of Whisper, after bias   | up                                       |
+| >1.5s               | words that far off: a wrong line, a stolen repeat  | 0–4 a song                               |
+| crushed             | words in runs of 3+ shorter than 0.12 s each       | 0                                        |
+| silent              | words starting where the vocals are quiet          | 0–2                                      |
+| lag                 | median word start after the nearest note onset, ms | under 60                                 |
+
+Whisper is a yardstick, not the truth. It starts the first word after a pause where the word before ended (the scorer moves its starts past a breath, but not every one), and it leaves out echoes and backing vocals it doesn't hear. Before you believe a "!" on a line's first word, check:
+
+```sh
+python3 -I $SKILL/scripts/greedy.py $DATA/karaoke/<id>/letters.json 175 186          # what the alignment model hears, with times
+$WORK/evalenv/bin/python -I $SKILL/scripts/envelope.py $DATA/karaoke/<id>/vocals.m4a 179 185 0.1   # how loud the singing is
+```
+
+The envelope shows where a word really starts (a rise after a dip); the greedy decode shows whether the alignment model heard it at all.
+
+## 2. Record and review a take
+
+```sh
+curl -s -X POST localhost:3419/queue -H 'content-type: application/json' -d "{\"singer\":\"Singer\",\"songId\":\"$id\"}"
+(cd $WORK/rec && DSF=0.5 BASE=http://localhost:3419 node record.mjs $WORK/take $id)   # until the results show
+$WORK/evalenv/bin/python -I $WORK/rec/process.py $WORK/take $WORK/take.mp4 $DATA/karaoke/$id
+curl -s localhost:3419/karaoke/$id/chart > $WORK/take/chart.json
+$WORK/evalenv/bin/python -I $WORK/rec/review.py $WORK/take $WORK/take/chart.json $WORK/take.mp4 $DATA/karaoke/$id
+```
+
+Check the frame rate first with `node record.mjs $WORK/t $id --test 25` (`RESTART=1` restarts the song). Software rendering gives about 20–25 fps at `DSF=0.5`. The session must be playing or queued: after the results, queue the song again.
+
+`review.py` prints:
+
+- **song starts … (±N ms)**: where the page's clock and the video's sound put song time 0. Should be within a few ms; if not, `process.py` couldn't line the sound up (see below).
+- **audio clock lost N ms**: how far the TV's AudioContext fell behind real time. Over 100 ms means the machine was too busy (other agents' jobs): the backing stuttered, the simulated singer ran ahead of it, and the score and sync are garbage. Check `uptime` and take it again.
+- **display sync**: when each word lit up on the TV against its chart time, on the TV's own audio clock. Median should be under about half a frame (25–60 ms at 20 fps), with no word past about 100 ms. A steady gap is a clock bug; a wide spread is slow frames.
+- **sheet-NN.jpg**: a still of every line 0.3 s into its first word, captioned. **Read them** (with the Read tool): the first word should just be lighting, and the note under the sing line should be the one being sung.
+
+### Recording pitfalls, found the hard way
+
+- The 1 kHz beep fired with the white flash is made in the recorder's own AudioContext, but the song reaches it through a MediaStream from the TV's, which buffers it about a second under a software-rendered TV's load. Lined up by the beep, the video's sound ran 1.1 s behind the lyrics. `process.py` lines the sound up by the song itself when given the song dir; always pass it.
+- The TV's rAF loops used the frame's start time for the song clock, so under load (the light show's WebGL drawing first) words lit 150 ms late. They read `performance.now()` when they draw now. If display sync drifts again, look for a loop reading a stale clock.
+- `backdrop-blur` over the animated visuals costs 40% of the capture's fps.
+
+## Where it stood (Dec 2026)
+
+Before and after the whole-song alignment (`align.ts`), on this corpus:
+
+| Song                       | ±0.3 s    | >1.5 s | crushed |
+| -------------------------- | --------- | ------ | ------- |
+| Moon                       | 70% → 79% | 7 → 4  | 44 → 0  |
+| Mr. Brightside             | 81% → 83% | 8 → 6  | 0       |
+| Don't Stop Believin'       | 74% → 77% | 6 → 4  | 0       |
+| Blinding Lights (held out) | 81% → 84% | 2 → 2  | 11 → 0  |
+
+A Moon take: display sync +33 ms median (p90 +54). What's left is mostly the letter model: through a long held note ("niiight") it hears little, so a word there can land a second late. A larger alignment model would fix that; the onset bonus only nudges it.
+
+## When it's done
+
+Put the score table (before and after, every corpus song) and the review's numbers in the PR, link the take's video, and note what's left. Then ship with the `ship-pr` skill.
