@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { KeyValueStore } from "effect/persistence"
 
 export const micSettingsKey = "karaoke.mics.v1"
@@ -153,4 +153,31 @@ export const persistMicMonitoring = (enabled: boolean): Effect.Effect<void, neve
   Effect.gen(function* () {
     const store = yield* KeyValueStore.KeyValueStore
     yield* store.set(micMonitoringKey, enabled ? "on" : "off")
+  }).pipe(Effect.ignore)
+
+/** The loopback latency test's last measured round trip on this TV, in milliseconds, for live scoring. */
+export const micLatencyKey = "karaoke.mics.latency.v1"
+
+const decodeLatency = Schema.decodeUnknownOption(Schema.FiniteFromString)
+
+/** A stored round trip, if it is a sane one (0 to 1000 ms). */
+export const parseMicLatency = (raw: string | null | undefined): number | null => {
+  if (typeof raw !== "string") return null
+  const ms = decodeLatency(raw)
+  return Option.isSome(ms) && ms.value >= 0 && ms.value <= 1000 ? ms.value : null
+}
+
+/** Reads the last measured round trip, or null when the test was never run (or storage is off). */
+export const storedMicLatency: Effect.Effect<number | null, never, KeyValueStore.KeyValueStore> = Effect.gen(
+  function* () {
+    const store = yield* KeyValueStore.KeyValueStore
+    return parseMicLatency(yield* store.get(micLatencyKey))
+  }
+).pipe(Effect.orElseSucceed(() => null))
+
+/** Remembers a measured round trip. Best effort: storage may be disabled. */
+export const persistMicLatency = (roundTripMs: number): Effect.Effect<void, never, KeyValueStore.KeyValueStore> =>
+  Effect.gen(function* () {
+    const store = yield* KeyValueStore.KeyValueStore
+    yield* store.set(micLatencyKey, String(Math.round(roundTripMs * 10) / 10))
   }).pipe(Effect.ignore)

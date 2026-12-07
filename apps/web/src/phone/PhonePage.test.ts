@@ -2,8 +2,9 @@ import { Component } from "@effect/ui"
 import { HtmlLocator, HtmlScene } from "@effect/ui/html/testing"
 import { Locator, Story } from "@effect/ui/testing"
 import { assert, describe, it } from "@effect/vitest"
+import { HighScores } from "@karaoke/api"
 import { Effect } from "effect"
-import { africa, believin, countingIn, entry, prayer, queueState, singing } from "../testing/fixtures.ts"
+import { africa, believin, countingIn, entry, prayer, queueState, singing, takeScore } from "../testing/fixtures.ts"
 import {
   ControlStage,
   EnqueueSong,
@@ -16,6 +17,8 @@ import {
   SetEntryKey
 } from "./PhonePage.ts"
 
+const noScores = new HighScores({ top: [], recent: [] })
+
 const nameField = HtmlLocator.role("textbox", { name: "Your name" })
 const searchField = HtmlLocator.role("searchbox", { name: "Search songs" })
 const addAfrica = HtmlLocator.role("button", { name: "Add Africa" })
@@ -27,7 +30,7 @@ describe("PhonePage", () => {
   it.effect("story: asks for a name before queueing", () =>
     Effect.gen(function* () {
       const s = yield* Story.make(PhonePageNoDeps, { initialSinger: "" })
-      s.loaded("songs", [africa]).loaded("queue", queueState([]))
+      s.loaded("scores", noScores).loaded("songs", [africa]).loaded("queue", queueState([]))
       s.send(PhonePageMessage.ClickedAddSong({ songId: africa.videoId, title: africa.title }))
       assert.deepStrictEqual(s.model.notice, { tone: "error", text: "Enter your name first." })
       s.send(PhonePageMessage.UpdatedSinger({ name: "  Jed  " }))
@@ -52,7 +55,8 @@ describe("PhonePage", () => {
     Effect.gen(function* () {
       const queued = entry("e2", "Jed", africa)
       const s = yield* HtmlScene.make(PhonePageNoDeps, { initialSinger: "" })
-      s.loaded("songs", [africa, believin, prayer])
+      s.loaded("scores", noScores)
+        .loaded("songs", [africa, believin, prayer])
         .loaded("queue", queueState([]))
         .expect(lineStatus)
         .toHaveText("Pick a song to get in line.")
@@ -90,7 +94,8 @@ describe("PhonePage", () => {
   it.effect("scene: starts from the remembered name", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(PhonePageNoDeps, { initialSinger: "Jed" })
-      s.loaded("songs", [africa])
+      s.loaded("scores", noScores)
+        .loaded("songs", [africa])
         .loaded(
           "queue",
           singing([entry("e1", "Josh", believin), entry("e2", "Ana", prayer), entry("e3", "jed", africa)])
@@ -106,7 +111,8 @@ describe("PhonePage", () => {
     Effect.gen(function* () {
       const josh = entry("e1", "Josh", believin)
       const s = yield* HtmlScene.make(PhonePageNoDeps, { initialSinger: "Jed" })
-      s.loaded("songs", [])
+      s.loaded("scores", noScores)
+        .loaded("songs", [])
         .loaded("queue", queueState([]))
         .expect(Locator.text("Nobody's on stage."))
         .toExist()
@@ -151,7 +157,8 @@ describe("PhonePage", () => {
       const ana = entry("e2", "Ana", prayer)
       const jed = entry("e3", "Jed", africa)
       const s = yield* HtmlScene.make(PhonePageNoDeps, { initialSinger: "" })
-      s.loaded("songs", [])
+      s.loaded("scores", noScores)
+        .loaded("songs", [])
         .loaded("queue", singing([josh, ana, jed]))
         // Josh is on stage, so only Ana and Jed can be moved.
         .expect(Locator.inside(HtmlLocator.role("list", { name: "Queue" }), Locator.tag("li")))
@@ -184,7 +191,8 @@ describe("PhonePage keys", () => {
   it.effect("scene: picks a key for the next song, then starts from the original key again", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(PhonePageNoDeps, { initialSinger: "Jed" })
-      s.loaded("songs", [africa])
+      s.loaded("scores", noScores)
+        .loaded("songs", [africa])
         .loaded("queue", queueState([]))
         .expect(Locator.inside(picker, Locator.text("Original key")))
         .toExist()
@@ -213,7 +221,7 @@ describe("PhonePage keys", () => {
   it.effect("story: keeps the key within six semitones either way", () =>
     Effect.gen(function* () {
       const s = yield* Story.make(PhonePageNoDeps, { initialSinger: "Jed" })
-      s.loaded("songs", []).loaded("queue", queueState([]))
+      s.loaded("scores", noScores).loaded("songs", []).loaded("queue", queueState([]))
       for (let i = 0; i < 8; i++) s.send(PhonePageMessage.ClickedStepKey({ step: 1 }))
       assert.strictEqual(s.model.keyShift, 6)
       for (let i = 0; i < 14; i++) s.send(PhonePageMessage.ClickedStepKey({ step: -1 }))
@@ -228,7 +236,8 @@ describe("PhonePage keys", () => {
       const jed = entry("e3", "Jed", africa, { _tag: "Ready" }, -1)
       const queue = HtmlLocator.role("list", { name: "Queue" })
       const s = yield* HtmlScene.make(PhonePageNoDeps, { initialSinger: "Jed" })
-      s.loaded("songs", [])
+      s.loaded("scores", noScores)
+        .loaded("songs", [])
         .loaded("queue", singing([josh, ana, jed]))
         .expect(Locator.inside(queue, Locator.text("Key +2")))
         .toExist()
@@ -256,6 +265,38 @@ describe("PhonePage keys", () => {
   )
 })
 
+describe("PhonePage high scores", () => {
+  it.effect("scene: lists the best takes, the singer's own picked out, and updates live", () =>
+    Effect.gen(function* () {
+      const board = HtmlLocator.role("list", { name: "High scores" })
+      const rows = Locator.inside(board, Locator.tag("li"))
+      const s = yield* HtmlScene.make(PhonePageNoDeps, { initialSinger: "jed" })
+      s.loaded("songs", [])
+        .loaded("queue", queueState([]))
+        .expect(Locator.text("Connecting…"))
+        .toExist()
+        .loaded("scores", noScores)
+        .expect(Locator.text("No scores yet. Sing a song to the end to get on the board!"))
+        .toExist()
+        .expect(board)
+        .toBeAbsent()
+      const jeds = takeScore("e2", "Jed", africa, 8_450)
+      s.loaded("scores", new HighScores({ top: [takeScore("e1", "Ana", prayer, 9_120), jeds], recent: [jeds] }))
+        .expect(rows)
+        .toHaveCount(2)
+        .expect(Locator.inside(board, Locator.text("9,120")))
+        .toExist()
+        .expect(Locator.inside(board, Locator.text("Livin' on a Prayer")))
+        .toExist()
+        .expect(Locator.inside(board, Locator.text("Rock star")))
+        .toExist()
+        // The singer's own take stands out, whatever the case of the name.
+        .expect(Locator.inside(board, Locator.className("border-spot/60")))
+        .toHaveText(/^2Jed.*8,450/)
+    })
+  )
+})
+
 describe("moveTarget", () => {
   const [a, b, c] = [entry("a", "A", africa), entry("b", "B", africa), entry("c", "C", africa)]
   const waiting = [a, b, c]
@@ -276,7 +317,8 @@ describe("moveTarget", () => {
     Effect.gen(function* () {
       const queue = HtmlLocator.role("list", { name: "Queue" })
       const s = yield* HtmlScene.make(PhonePageNoDeps, { initialSinger: "Jed" })
-      s.loaded("songs", [africa])
+      s.loaded("scores", noScores)
+        .loaded("songs", [africa])
         .loaded(
           "queue",
           queueState([

@@ -60,6 +60,24 @@ to move them 10 ms (`}` / `{` for 50 ms); the TV remembers the offset. If the
 browser holds the sound back until someone interacts with the page, the TV
 says so: press any key or click. The kiosk installer pre-approves autoplay.
 
+### Scoring
+
+While a song is sung, the TV scores each mic against the song's melody chart
+(in the key it plays in): it shows the notes of the line being sung, each
+singer's pitch over them and a running score out of 10,000. Pitch is followed
+in an AudioWorklet per mic, from the mic's signal after its high-pass filter
+and before the reverb, and placed on the song by the audio clock. Octaves
+don't matter, within a semitone of a note counts (within two, a little),
+and the timing of the singing is fitted (up to 0.7 s late), less the mic
+round trip: the one the loopback latency test measured, else what the browser
+reports plus the A/V offset. With two mics, both are scored against the same melody. Songs without
+a chart, and TVs without a mic, play on unscored.
+
+When the song ends the TV shows each mic's score and sends it to the server
+once (`POST /scores`, only while that take's results are on stage). The server
+keeps every take in SQLite; the TV's results show the singer's best before
+and the song's high scores, and phones show the top scores, live.
+
 ### Mic monitoring and latency test
 
 Open `/tv/mics` directly (http://localhost:3000/tv/mics with `pnpm start`, or
@@ -111,6 +129,8 @@ apps/server/      @karaoke/server: Effect services (Catalog, Queue, Session), HT
   src/lyrics/     Synced lyrics: LRC parser, LRCLIB lookup and SQLite cache
   src/session/    Karaoke session: the pure state machine (model.ts) and the
                   service that runs it against the queue (Session.ts)
+  src/scores/     The score book: every take's score in SQLite, high scores,
+                  and the /scores routes
   src/karaoke/    Vocal separation: HT-Demucs (ONNX) on the GPU or CPU in a child
                   process (runner.ts), STFT, chunk blending, the track cache,
                   per-song prep status and GET /karaoke/:videoId/*.m4a;
@@ -124,6 +144,8 @@ apps/web/         @karaoke/web: Effect UI + Vite + Tailwind web app.
                   loopback latency estimator,
                   src/tv/audio/ the TV's AudioEngine (Web Audio playback, the
                   song clock that drives the lyrics, playback Commands),
+                  src/tv/scoring/ live scoring: the pitch worklets' readings
+                  scored against the chart, the note lanes and results,
                   src/queries/ data (LiveQueue follows the SSE stream),
                   src/services/KaraokeApi.ts typed client over the Api contract.
                   Tests (*.test.ts) run headless in Node with Effect UI's
@@ -157,6 +179,9 @@ commit. Bump them together.
 | POST   | `/session/skip`                      | Host: end this turn and call the next singer                             |
 | POST   | `/session/restart`                   | Host: count the singer in again from the top                             |
 | POST   | `/session/player`                    | TV: report the song started, its position, ended or failed               |
+| POST   | `/scores`                            | TV: keep a take's score, once, while its results are on stage            |
+| GET    | `/scores`                            | High scores and recent takes (`?videoId=` for one song)                  |
+| GET    | `/scores/events`                     | High scores as server-sent events (on connect and on every new score)    |
 | GET    | `/lyrics`                            | Synced lyrics (`?title=&artist=&durationSeconds=`)                       |
 | GET    | `/lyrics/:videoId`                   | Synced lyrics for a catalog song by YouTube video ID                     |
 | GET    | `/audio/:videoId`                    | A song's audio (AAC in MP4), with byte ranges                            |
@@ -304,8 +329,8 @@ is separated or the original song when it won't be, and keeps it in
 `<data>/karaoke/keys/<videoId>/<n>.<instrumental|original>.m4a`. Renders
 follow the queue, one at a time, taking turns with vocal separation; the
 entry's prep status reads `ChangingKey` meanwhile (about 15 seconds for a
-four-minute song), and its turn waits for it. Melody charts and scoring
-must be moved by the same `keyShift`.
+four-minute song), and its turn waits for it. The TV scores the singing
+against the chart moved by the key the song really plays in.
 
 It needs an ffmpeg built with librubberband (Debian's and Ubuntu's are;
 `ffmpeg -filters | grep rubberband`). Without it the server logs a warning,

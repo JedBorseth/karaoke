@@ -27,10 +27,13 @@ import {
 import { FollowSongClock } from "./FollowSongClock.ts"
 import { qrPath } from "./QrCode.ts"
 import { StageDirector } from "./StagePlayback.ts"
+import { LiveScoring } from "./scoring/LiveScoring.ts"
+import { OpenScoringMics, RecordTakeScores } from "./scoring/TvScoring.ts"
 import {
   countdownSeconds,
   idleLyric,
   SendPlayerReport,
+  scoringKeyShift,
   TvShellMessage,
   TvShellNoDeps,
   WaitBeforeHidingOffset
@@ -401,6 +404,37 @@ describe("TvShell", () => {
   )
 })
 
+describe("scoringKeyShift", () => {
+  const jed = entry("e1", "Jed", africa, undefined, -2)
+  const onStage = singing([jed]).session.stage
+  const playing = (trackId: string, keyShift: number) =>
+    status({
+      _tag: "Playing",
+      trackId,
+      videoId: africa.videoId,
+      source: "instrumental",
+      keyShift,
+      durationSeconds: 240
+    })
+
+  it("scores in the key the engine really plays the take in", () => {
+    assert.strictEqual(scoringKeyShift(playing("e1/1", -2), onStage), -2)
+    // The asked-for key wasn't there: the song plays, and is scored, in its own.
+    assert.strictEqual(scoringKeyShift(playing("e1/1", 0), onStage), 0)
+  })
+
+  it("otherwise takes the key the singer asked for", () => {
+    assert.strictEqual(scoringKeyShift(undefined, onStage), -2)
+    assert.strictEqual(
+      scoringKeyShift(status({ _tag: "Loading", trackId: "e1/1", videoId: africa.videoId }), onStage),
+      -2
+    )
+    // The last song, still playing out.
+    assert.strictEqual(scoringKeyShift(playing("e0/1", 3), onStage), -2)
+    assert.strictEqual(scoringKeyShift(playing("e0/1", 3), { _tag: "Idle" }), 0)
+  })
+})
+
 describe("qrPath", () => {
   it("draws a square code with a quiet zone", () => {
     const { d, size } = qrPath("http://192.168.1.20:3000/")
@@ -567,6 +601,7 @@ const makeFakeAudioEngineLayer = (fake: ReturnType<typeof makeFakeAudioGraph>) =
       unlock: Effect.void,
       setAvOffset: () => Effect.void,
       positionAt: () => undefined,
+      renderedAt: () => undefined,
       graph: Option.some({ context: fake.context, master: fake.master, music: fake.music })
     })
   )
@@ -635,6 +670,9 @@ describe("TvShell MicInput wiring from AudioEngine", () => {
           MicInputFromEngine
         ).pipe(
           Layer.provideMerge(engineLayer),
+          (audio) => LiveScoring.layer.pipe(Layer.provideMerge(audio)),
+          Layer.merge(OpenScoringMics.toLayer(() => Effect.never)),
+          Layer.merge(RecordTakeScores.toLayer(() => Effect.never)),
           Layer.merge(LiveQueue.toLayer(() => Stream.make(queueState([])))),
           Layer.merge(SongLyrics.toLayer(() => Effect.fail("NotFound" as const))),
           Layer.merge(SongChart.toLayer(() => Effect.fail("NotReady" as const))),

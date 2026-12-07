@@ -190,7 +190,7 @@ const createStrip = (
   hpf.frequency.value = 90
   hpf.Q.value = Math.SQRT1_2
 
-  // Post-HPF, pre-reverb dry tap for future pitch detection (#10) and loopback testing.
+  // Post-HPF, pre-reverb dry tap for live pitch detection (scoring) and loopback testing.
   const pitchTap = context.createGain()
   pitchTap.gain.value = 1
 
@@ -288,9 +288,14 @@ export class MicInput extends Context.Service<
     ) => Effect.Effect<{ readonly devices: ReadonlyArray<MicDevice>; readonly audioInfo: AudioLatencyInfo }, MicError>
     readonly applySettings: (settings: MicSettings, monitoring: boolean) => Effect.Effect<AudioLatencyInfo, MicError>
     readonly stopInputs: Effect.Effect<void>
+    /**
+     * Opens the mics in `settings` without touching the mix (monitoring stays
+     * as it is), for live scoring, and says which are live.
+     */
+    readonly openInputs: (settings: MicSettings) => Effect.Effect<ReadonlyArray<MicId>, MicError>
     /** Synchronous zero-allocation level read for 60fps rAF meter mounts. */
     readonly readLevel: (mic: MicId) => MeterReading
-    /** Post-HPF, pre-reverb dry AudioNode tap per mic for future pitch detection (#10). */
+    /** Post-HPF, pre-reverb dry AudioNode tap per mic, for live pitch detection and scoring. */
     readonly getPitchTap: (mic: MicId) => AudioNode | null
     readonly getAudioInfo: () => AudioLatencyInfo
     readonly runLatencyTest: (
@@ -668,9 +673,25 @@ export class MicInput extends Context.Service<
             })
         )
 
+      const liveMics = (): ReadonlyArray<MicId> => {
+        const active = state.active
+        if (active === null) return []
+        return active.hasMic2 ? ["mic1", "mic2"] : active.hasMic1 ? ["mic1"] : []
+      }
+
+      const openInputs = (settings: MicSettings) =>
+        Effect.tryPromise({
+          try: async () => {
+            await openStreams(settings)
+            return liveMics()
+          },
+          catch: (cause) => new MicError({ message: describeMediaError(cause) })
+        })
+
       return MicInput.of({
         listDevices,
         applySettings,
+        openInputs,
         stopInputs: Effect.sync(() => {
           stopActiveStreams(state.active)
           state.active = null
@@ -699,6 +720,7 @@ export class MicInput extends Context.Service<
       listDevices: () => Effect.fail(new MicError({ message: "Microphone audio is unavailable in this browser." })),
       applySettings: () => Effect.fail(new MicError({ message: "Microphone audio is unavailable in this browser." })),
       stopInputs: Effect.void,
+      openInputs: () => Effect.fail(new MicError({ message: "Microphone audio is unavailable in this browser." })),
       readLevel: () => silentMeterReading,
       getPitchTap: () => null,
       getAudioInfo: () => ({
@@ -738,6 +760,10 @@ export class MicInput extends Context.Service<
             ? Effect.fail(new MicError({ message: options.failApply }))
             : Effect.succeed(audioInfo),
         stopInputs: Effect.void,
+        openInputs: () =>
+          options?.failApply !== undefined
+            ? Effect.fail(new MicError({ message: options.failApply }))
+            : Effect.succeed(["mic1"]),
         readLevel: () => silentMeterReading,
         getPitchTap: () => null,
         getAudioInfo: () => audioInfo,

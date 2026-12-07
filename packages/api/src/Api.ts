@@ -6,6 +6,7 @@ import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "
 import { KaraokeApi, KeyChangeUnavailable } from "./Karaoke.ts"
 import { LyricsApi } from "./Lyrics.ts"
 import { Enqueue, EntryOnStage, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound, SetKey } from "./Queue.ts"
+import { ScoresApi } from "./Scores.ts"
 import { MoveEntry, NothingOnStage, NotSinging, PlayerReport, QueueState, SessionState } from "./Session.ts"
 import { CatalogUnavailable, SongNotFound } from "./Song.ts"
 import { SongsApi } from "./SongsApi.ts"
@@ -104,4 +105,5 @@ export class Api extends HttpApi.make("karaoke-api")
   .add(SessionApi)
   .add(LyricsApi)
   .add(KaraokeApi)
+  .add(ScoresApi)
   .annotateMerge(OpenApi.annotations({ title: "Karaoke API" })) {}

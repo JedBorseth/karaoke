@@ -58,6 +58,14 @@ expect GET /session 200
 expect POST /session/skip 409
 expect POST /session/pause 409
 
+# The score book is empty, and takes are kept only from the stage's results.
+expect GET /scores 200
+expect GET '/scores?videoId=bad' 400
+got="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+  -d '{"entryId":"e1","take":1,"parts":[{"mic":1,"score":5000,"perfectLines":1,"lines":4}]}' "$base/scores")"
+[[ "$got" == "409" ]] || fail "POST /scores with nothing on stage returned $got, expected 409"
+echo "ok  POST /scores -> $got"
+
 # The queue's server-sent events: the current (empty) queue and the idle
 # session arrive at once.
 events="$(curl -s -N --max-time 2 -H 'accept: text/event-stream' "$base/queue/events" || true)"

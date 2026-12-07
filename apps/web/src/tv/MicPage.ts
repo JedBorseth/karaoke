@@ -11,6 +11,7 @@ import {
   type MicId,
   MicSettings,
   micSettingsKey,
+  persistMicLatency,
   persistMicMonitoring,
   serializeMicSettings
 } from "../audio/MicSettings.ts"
@@ -133,16 +134,21 @@ export class RunLatencyTest extends Command.Service<RunLatencyTest>()("tv/RunLat
   mode: "switch"
 }) {
   static readonly layer = this.toLayer(
-    MicInput.useSync(
-      (micInput) =>
-        ({ settings, monitoring }) =>
-          micInput.runLatencyTest(settings, monitoring, "mic1").pipe(
-            Effect.match({
-              onSuccess: (result) => MicPageMessage.SucceededRunLatencyTest({ result }),
-              onFailure: (error) => MicPageMessage.FailedRunLatencyTest({ reason: error.message })
-            })
-          )
-    )
+    Effect.gen(function* () {
+      const micInput = yield* MicInput
+      const store = yield* KeyValueStore.KeyValueStore
+      return ({ settings, monitoring }) =>
+        micInput.runLatencyTest(settings, monitoring, "mic1").pipe(
+          // The TV takes the measured round trip off each sung pitch when it scores.
+          Effect.tap((result) =>
+            persistMicLatency(result.roundTripMs).pipe(Effect.provideService(KeyValueStore.KeyValueStore, store))
+          ),
+          Effect.match({
+            onSuccess: (result) => MicPageMessage.SucceededRunLatencyTest({ result }),
+            onFailure: (error) => MicPageMessage.FailedRunLatencyTest({ reason: error.message })
+          })
+        )
+    })
   )
 }
 

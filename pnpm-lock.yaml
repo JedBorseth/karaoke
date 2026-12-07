@@ -78,6 +78,9 @@ importers:
       '@karaoke/api':
         specifier: workspace:*
         version: link:../../packages/api
+      '@karaoke/dsp':
+        specifier: workspace:*
+        version: link:../../packages/dsp
       effect:
         specifier: 'catalog:'
         version: 4.2.1
