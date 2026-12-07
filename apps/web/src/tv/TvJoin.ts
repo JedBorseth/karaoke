@@ -50,7 +50,7 @@ export const TvJoin = Html.component({
     if (h.props.compact) {
       return h.aside
         .attr("aria-label", "Join")
-        .class("flex w-[24rem] shrink-0 items-center gap-5 rounded-3xl bg-panel/75 p-4 backdrop-blur-md")
+        .class("flex w-[24rem] shrink-0 items-center gap-5 rounded-3xl bg-panel/90 p-4")
         .children(
           h.div
             .class("w-32 shrink-0 rounded-xl bg-white p-1.5")
@@ -71,9 +71,7 @@ export const TvJoin = Html.component({
     }
     return h.aside
       .attr("aria-label", "Join")
-      .class(
-        "flex w-[30rem] shrink-0 flex-col items-center gap-6 rounded-[2rem] bg-panel/80 p-8 text-center backdrop-blur-md"
-      )
+      .class("flex w-[30rem] shrink-0 flex-col items-center gap-6 rounded-[2rem] bg-panel/90 p-8 text-center")
       .children(
         h.p.class("text-5xl font-black").children("Scan to sing"),
         h.div
