@@ -82,8 +82,8 @@ export const countdownSeconds = (startsAt: number, now: number) => Math.max(0, M
 
 /**
  * Who's on stage and their song, in a slim strip over the stage so the
- * notes get the screen's full width. The count-in, and the cheer once the
- * song is over, sit on its right.
+ * notes get the screen's full width. The count-in sits on its right; once
+ * the song is over, a cheer takes the song's line, so the name keeps its room.
  */
 const SongCard = (h: H, stage: Exclude<Stage, { readonly _tag: "Idle" }>, now: number | null) => {
   const { entry } = stage
@@ -96,25 +96,25 @@ const SongCard = (h: H, stage: Exclude<Stage, { readonly _tag: "Idle" }>, now: n
       .class("min-w-0 flex-1")
       .children(
         h.h2.class("singer-name truncate text-7xl leading-none font-black").children(entry.singer),
-        h.div
-          .class("mt-3 flex min-w-0 items-baseline gap-5")
-          .children(
-            h.p.class("min-w-0 shrink truncate text-4xl font-bold").children(entry.song.title),
-            h.p.class("min-w-0 shrink truncate text-3xl text-white/60").children(songByline(entry.song)),
-            entry.keyShift !== 0 &&
-              h.p
-                .class("shrink-0 rounded-full bg-glow/30 px-5 py-0.5 text-2xl font-bold")
-                .children(keyLabel(entry.keyShift))
-          )
+        stage._tag === "Results"
+          ? h.p.class("mt-3 truncate text-4xl font-black text-spot").children(`Nice one, ${stage.entry.singer}!`)
+          : h.div
+              .class("mt-3 flex min-w-0 items-baseline gap-5")
+              .children(
+                h.p.class("min-w-0 shrink truncate text-4xl font-bold").children(entry.song.title),
+                h.p.class("min-w-0 shrink truncate text-3xl text-white/60").children(songByline(entry.song)),
+                entry.keyShift !== 0 &&
+                  h.p
+                    .class("shrink-0 rounded-full bg-glow/30 px-5 py-0.5 text-2xl font-bold")
+                    .children(keyLabel(entry.keyShift))
+              )
       ),
     stage._tag === "CountIn" &&
       now !== null &&
       h.p
         .attrs({ role: "timer", "aria-label": "Count-in" })
         .class("count-in shrink-0 text-[9rem] leading-none font-black text-spot tabular-nums")
-        .children(String(countdownSeconds(stage.startsAt, now))),
-    stage._tag === "Results" &&
-      h.p.class("shrink-0 text-5xl font-black text-spot").children(`Nice one, ${stage.entry.singer}!`)
+        .children(String(countdownSeconds(stage.startsAt, now)))
   )
 }
 
@@ -179,7 +179,7 @@ const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>) =>
             entries.slice(0, upNextShown).map((entry, index) =>
               h.li
                 .key(entry.id)
-                .class("flex min-w-0 shrink items-center gap-4 rounded-2xl bg-panel/70 py-2 pr-6 pl-2 backdrop-blur-sm")
+                .class("flex min-w-0 shrink items-center gap-4 rounded-2xl bg-panel/85 py-2 pr-6 pl-2")
                 .children(
                   entry.song.artworkUrl !== undefined
                     ? h.img
@@ -298,7 +298,7 @@ const LyricsPanel = (
   const note = entry === undefined ? undefined : playbackNote(status, entry, countingIn)
   return h.section
     .attrs({ "aria-label": "Lyrics", [PROTECT_ATTRIBUTE]: "" })
-    .class("lyrics-panel flex shrink-0 flex-col gap-4 rounded-[2rem] bg-stage/60 px-12 pt-6 pb-5 backdrop-blur-md")
+    .class("lyrics-panel flex shrink-0 flex-col gap-4 rounded-[2rem] bg-stage/75 px-12 pt-6 pb-5")
     .onMount(FollowSongClock({ videoId: entry?.song.videoId ?? null, lines }))
     .children(
       h.div.class("lyrics-window").children(

@@ -186,7 +186,7 @@ const Lanes = (h: H, take: { readonly entryId: QueueEntryId; readonly take: numb
               h.li
                 .key(mic)
                 .attr("data-mic", mic)
-                .class("flex items-baseline gap-4 rounded-2xl bg-stage/70 px-6 py-1 backdrop-blur-sm")
+                .class("flex items-baseline gap-4 rounded-2xl bg-stage/85 px-6 py-1")
                 .children(
                   h.span
                     .class("text-lg font-bold tracking-[0.2em] uppercase")
@@ -200,7 +200,7 @@ const Lanes = (h: H, take: { readonly entryId: QueueEntryId; readonly take: numb
       check?._tag === "NoMic" &&
         h.p
           .attr("role", "status")
-          .class("shrink-0 self-end rounded-2xl bg-stage/70 px-5 py-1 text-2xl text-white/60 backdrop-blur-sm")
+          .class("shrink-0 self-end rounded-2xl bg-stage/85 px-5 py-1 text-2xl text-white/60")
           .children("No mic connected: singing isn't scored"),
       h.div
         .class("stage relative min-h-0 flex-1")
@@ -243,9 +243,7 @@ const SongTop = (h: H, recorded: RecordedTake) =>
 const Results = (h: H, results: TakeResults) =>
   h.section
     .attr("aria-label", "Results")
-    .class(
-      "results-card m-auto flex w-full max-w-[96rem] gap-12 rounded-[2.5rem] bg-panel/85 px-14 py-12 backdrop-blur-md"
-    )
+    .class("results-card m-auto flex w-full max-w-[96rem] gap-12 rounded-[2.5rem] bg-panel/95 px-14 py-12")
     .children(
       h.div.class("flex min-w-0 flex-1 flex-col gap-4").children(
         results.parts.map((part) =>
