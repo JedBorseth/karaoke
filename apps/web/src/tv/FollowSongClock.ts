@@ -17,10 +17,12 @@ import { AudioEngine, type SongPosition } from "./audio/AudioEngine.ts"
  * never makes, so nothing goes through `update` or a render:
  *
  * - `--wipe` (0% to 100%) on each `[data-word]`, which the `.lyric-word`
- *   gradient in styles.css paints;
+ *   gradient in styles.css paints, and `data-sung` (done, now, todo), which
+ *   lifts the word being sung;
  * - `data-state` (past, active, next) on each `[data-lyric-line]`;
  * - a `translateY` on `[data-lyric-lines]` that holds the line being sung (or
- *   coming up) near the top of the panel, gliding by CSS transition;
+ *   coming up) at the top of the panel, the next one showing under it,
+ *   gliding by CSS transition;
  * - `--song-progress` (0% to 100%) on the panel, for its progress bar.
  *
  * The view renders the rows in the order of `lines`, one `[data-word]` per
@@ -28,7 +30,7 @@ import { AudioEngine, type SongPosition } from "./audio/AudioEngine.ts"
  */
 
 /** Where the reading line sits, as a fraction of the window's height. */
-const anchor = 0.3
+const anchor = 0.06
 
 interface Rows {
   readonly list: HTMLElement | null
@@ -44,6 +46,13 @@ const findRows = (node: HTMLElement): Rows => ({
 })
 
 const percent = (fraction: number) => `${(fraction * 100).toFixed(2)}%`
+
+/** Paints how much of a word is sung, and whether it is being sung now. */
+const markWord = (word: HTMLElement, progress: number) => {
+  word.style.setProperty("--wipe", percent(progress))
+  const sung = progress >= 1 ? "done" : progress > 0 ? "now" : "todo"
+  if (word.dataset.sung !== sung) word.dataset.sung = sung
+}
 
 /** Starts following; returns how to give it new args and how to stop. */
 const follow = (node: HTMLElement, positionAt: (performanceNow: number) => SongPosition | undefined) => {
@@ -63,7 +72,7 @@ const follow = (node: HTMLElement, positionAt: (performanceNow: number) => SongP
     if (line === undefined) return
     line.row.dataset.state = state
     if (state !== "active") {
-      for (const word of line.words) word.style.setProperty("--wipe", state === "past" ? "100%" : "0%")
+      for (const word of line.words) markWord(word, state === "past" ? 1 : 0)
     }
   }
 
@@ -106,7 +115,8 @@ const follow = (node: HTMLElement, positionAt: (performanceNow: number) => SongP
       setState(i, state)
       if (state !== "active") return
       line.words.forEach((word, w) => {
-        rows.lines[i]?.words[w]?.style.setProperty("--wipe", percent(wordProgress(word, seconds)))
+        const element = rows.lines[i]?.words[w]
+        if (element !== undefined) markWord(element, wordProgress(word, seconds))
       })
     })
     place(lyricCursor(lines, seconds).index)

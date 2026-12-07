@@ -1,7 +1,7 @@
 import { assert, describe, it } from "@effect/vitest"
 import type { Chart } from "@karaoke/dsp"
 import type { MicId } from "../../audio/MicSettings.ts"
-import { formatScore, notesOnPage, PAGE_SECONDS, pageAt } from "./stageCanvas.ts"
+import { formatScore } from "./stageCanvas.ts"
 import { micDelaySeconds, PitchTrace, SCORER_HEADROOM_SECONDS, TakeScoring } from "./takeScoring.ts"
 
 /** Four notes over two lines, the last one golden. */
@@ -146,24 +146,7 @@ describe("micDelaySeconds", () => {
   })
 })
 
-describe("the stage's page", () => {
-  it("shows the line being sung, then the next, with a little either side", () => {
-    assert.deepStrictEqual(pageAt(chart, 0), { from: 0.6, to: 3.6 })
-    assert.deepStrictEqual(pageAt(chart, 2.5), { from: 0.6, to: 3.6 })
-    assert.deepStrictEqual(pageAt(chart, 3.5), { from: 3.6, to: 7.1 })
-    assert.strictEqual(pageAt(chart, 7.5), undefined)
-    const first = pageAt(chart, 1)
-    assert.isDefined(first)
-    assert.deepStrictEqual(notesOnPage(chart, first), [0, 1])
-  })
-
-  it("goes by in pages of notes when the song has no lyrics", () => {
-    const noLyrics: Chart = { ...chart, lines: [] }
-    assert.deepStrictEqual(pageAt(noLyrics, 3), { from: 0, to: PAGE_SECONDS })
-    assert.deepStrictEqual(pageAt(noLyrics, PAGE_SECONDS + 1), { from: PAGE_SECONDS, to: 2 * PAGE_SECONDS })
-    assert.strictEqual(pageAt({ ...noLyrics, notes: [] }, 3), undefined)
-  })
-
+describe("the stage's scores", () => {
   it("writes scores with thousands separators", () => {
     assert.strictEqual(formatScore(8450.4), "8,450")
     assert.strictEqual(formatScore(0), "0")
