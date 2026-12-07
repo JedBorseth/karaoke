@@ -21,6 +21,7 @@ import {
   topSongCardFrom
 } from "./mapping.ts"
 import { SEED_SONGS } from "./seed.ts"
+import { rememberSwap } from "./swaps.ts"
 
 /**
  * Messages youtubei.js throws when an id points at nothing. YouTube does not
@@ -96,6 +97,12 @@ export interface CatalogShape {
   readonly songToSing: (id: SongId) => Effect.Effect<Song, SongNotFound | CatalogUnavailable>
 }
 
+/** The track, after noting the music video it stands in for (`swaps.ts`). */
+const remember = (track: Song, video: MusicVideo): Song => {
+  rememberSwap(track.videoId, { videoId: video.videoId, title: video.title })
+  return track
+}
+
 const makeYouTube = Effect.gen(function* () {
   yield* Effect.sync(() => Log.setLevel(Log.Level.ERROR))
   const innertube = yield* callYouTube(() => Innertube.create({ retrieve_player: false, lang: "en" }))
@@ -143,7 +150,10 @@ const makeYouTube = Effect.gen(function* () {
       videoId: song.videoId,
       title: song.title,
       artists: song.artists
-    }).pipe(Effect.orElseSucceed(() => Option.none<Song>()))
+    }).pipe(
+      Effect.orElseSucceed(() => Option.none<Song>()),
+      Effect.tap((found) => Effect.sync(() => Option.map(found, (track) => remember(track, song))))
+    )
 
   /**
    * Starts looking up a music video's audio track, and answers a wait of at
@@ -202,7 +212,12 @@ const makeYouTube = Effect.gen(function* () {
         ([shelfSongs, maybeCard]) => {
           const maybeTop: Option.Option<TopSong> = Option.flatMap(maybeCard, (card) =>
             Option.map(topCardSong(query, card), (song) => ({
-              song: card.isMusicVideo ? Option.getOrElse(audioTrackFor(song, shelfSongs), () => song) : song,
+              song: card.isMusicVideo
+                ? Option.getOrElse(
+                    Option.map(audioTrackFor(song, shelfSongs), (track) => remember(track, song)),
+                    () => song
+                  )
+                : song,
               artistSongs: [] as ReadonlyArray<Song>
             }))
           )

@@ -200,15 +200,17 @@ commit. Bump them together.
 | GET    | `/karaoke/:videoId/vocals.m4a`       | The song's vocals alone, with byte ranges (404 until ready)                        |
 | GET    | `/karaoke/:videoId/chart`            | The song's melody notes and word timing (`?keyShift=` −6..6 semitones)             |
 | GET    | `/karaoke/:videoId/show`             | What the TV's visuals are cued from: beats, stems, sections (404 until worked out) |
+| GET    | `/karaoke/:videoId/video`            | The song's music video and where it lines up with the song (404 until found)       |
 | GET    | `/karaoke/:videoId/keys/:n/*.m4a`    | The instrumental (or original) moved `n` semitones (404 until rendered)            |
+| GET    | `/video/:musicVideoId`               | A music video's picture alone (H.264 in MP4), with byte ranges (404 until saved)   |
 | GET    | `/party`                             | The party code and join URL for the TV's QR code (`code` null when off)            |
 | GET    | `/join`                              | Party code form; `?code=` checks it and sets the session cookie                    |
 | POST   | `/join`                              | Check the form's party code (`code`, `next`) and set the session cookie            |
 
-`/audio/:videoId` is a plain router route, not part of the `HttpApi` contract
+`/audio/:videoId` and `/video/:musicVideoId` are plain router routes, not part of the `HttpApi` contract
 (so it isn't in `/openapi.json`): it streams raw bytes and answers 206/416 for
 Range requests, which HttpApi's schema-typed responses don't model. Clients
-use it as an `<audio>` source URL.
+use them as `<audio>` and `<video>` source URLs.
 
 The session runs on the server (`apps/server/src/session/`): the queue's first
 entry is counted in (8 seconds), the TV starts the song when the count-in
@@ -289,6 +291,9 @@ token server is unauthenticated, so keep it that way.
 | `KARAOKE_KEYS_MAX_BYTES`   | 512 MiB                                         | Key change cache size (`<data>/karaoke/keys`); least recently used go first, keys the queue wants never                                            |
 | `LRCLIB_URL`               | `https://lrclib.net`                            | LRCLIB base URL for synced lyrics lookup                                                                                                           |
 | `KARAOKE_PARTY_CODE`       | unset                                           | Party code guests must enter ([Hosting a party](#hosting-a-party)); unset, everyone who reaches the server gets in                                 |
+| `KARAOKE_MUSIC_VIDEOS`     | `true`                                          | Find, line up and download each queued song's music video ([Music videos](#music-videos)); `false` turns it off                                    |
+| `MUSIC_VIDEO_HEIGHT`       | `720`                                           | The tallest music video picture downloaded, in lines (`1080` for sharper, heavier videos)                                                          |
+| `MUSIC_VIDEO_CACHE_GB`     | `10`                                            | Music videos kept on disk (`<data>/videos`); past it the least recently played go first, the queue's never                                         |
 
 Every song in the queue is downloaded ahead of its turn (two at a time,
 front of the queue first). Prefetching runs yt-dlp at most 400 times a day
@@ -423,6 +428,39 @@ KARAOKE_EXPORT_WORK_DIR=/path/to/scratch KARAOKE_MODEL_DIR=<data>/models \
 
 Without the models the server logs so once and the TV's visuals follow the
 music live.
+
+### Music videos
+
+The TV can play each song's official music video, muted, behind the
+lyrics, while the backing track plays. For each queued song (front of the
+queue first, one at a time) the server:
+
+- **Finds the video**: YouTube Music's videos for the song's artist and
+  title, keeping one by the song's artist, with the song's title, about as
+  long as the song, and not a lyric video, visualizer, live take, cover,
+  remix or audio upload ("(Official Audio)"). Titles that say they're the
+  video are tried first, plain titles exactly as long as the song last. A
+  music video the catalog swapped for its audio track is tried too.
+- **Lines it up**: downloads the video's sound and hears both it and the
+  song as a dozen bands' onsets and levels, 100 times a second. Windows of
+  the song are slid along the video (FFT cross-correlation) and an offset
+  chosen across the song together, so a repeated chorus can't pull it to
+  the wrong place, and the video never plays backwards. A video with its own
+  intro, a skit in the middle or a cut verse lines up in segments
+  (`MusicVideo.segments`: song seconds to video seconds); one that lines up
+  with less than half the song isn't used. It runs in its own process at
+  the lowest priority, a few seconds to half a minute a song.
+- **Downloads its picture** with yt-dlp: the video alone, H.264 in MP4, at
+  most `MUSIC_VIDEO_HEIGHT` lines tall, and **checks it moves**: two frames
+  half a second apart at 12 places across it. An upload that is the song
+  over its cover (or a slideshow of stills) moves at fewer than 40% of them
+  and is passed over for the next video; up to three are tried.
+
+What it found is kept as `<data>/videos/matches/<videoId>.json`, so each
+song is looked at once; a song without a video is looked at again after a
+week. `GET /karaoke/:videoId/video` answers it (404 `MusicVideoNotReady`
+while it's working, `NoMusicVideo` with the reason when there is none), and
+`GET /video/:musicVideoId` the picture.
 
 ### Key change
 

@@ -7,7 +7,7 @@ export const FAILURE_GRACE = Duration.millis(500)
 export const KILL_GRACE = Duration.seconds(3)
 
 /** Completes when the process receives SIGTERM or SIGINT, while the scope is open. */
-const processStopping: Effect.Effect<Deferred.Deferred<void>, never, Scope.Scope> = Effect.gen(function* () {
+export const processStopping: Effect.Effect<Deferred.Deferred<void>, never, Scope.Scope> = Effect.gen(function* () {
   const stopping = yield* Deferred.make<void>()
   const onSignal = () => {
     Deferred.doneUnsafe(stopping, Exit.void)

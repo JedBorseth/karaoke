@@ -1,5 +1,6 @@
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
+import { MusicVideo, MusicVideoNotReady, NoMusicVideo } from "./MusicVideo.ts"
 import { Show, ShowNotReady } from "./Show.ts"
 import { SongId } from "./Song.ts"
 
@@ -178,6 +179,16 @@ export class KaraokeApi extends HttpApiGroup.make("karaoke")
       OpenApi.Description,
       "What the TV's visuals are cued from: the song's beats, drum hits, each stem's energy, its harmony, " +
         "sections and big moments. Worked out after its backing track is made; 404 until then."
+    ),
+    HttpApiEndpoint.get("musicVideo", "/:videoId/video", {
+      params: { videoId: SongId },
+      success: MusicVideo,
+      error: [MusicVideoNotReady, NoMusicVideo]
+    }).annotate(
+      OpenApi.Description,
+      "The song's official music video and where it lines up with the song, for the TV to play muted " +
+        "behind the lyrics (its picture at `GET /video/:musicVideoId`). MusicVideoNotReady while the server " +
+        "is still finding or lining it up; NoMusicVideo when the song has none that fits."
     ),
     shiftedEndpoint(
       "shiftedInstrumental",

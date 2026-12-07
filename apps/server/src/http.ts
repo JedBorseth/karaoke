@@ -23,6 +23,10 @@ import { Queue } from "./Queue.ts"
 import { ScoresHandlers } from "./scores/routes.ts"
 import { ScoreBook } from "./scores/ScoreBook.ts"
 import { Session } from "./session/Session.ts"
+import { VideoRoutes } from "./video/routes.ts"
+import { VideoSearch } from "./video/search.ts"
+import { MusicVideos, MusicVideosLayer } from "./video/service.ts"
+import { VideoStoreLive } from "./video/store.ts"
 
 const SystemHandlers = HttpApiBuilder.group(Api, "system", (handlers) => handlers.handle("health", () => Effect.void))
 
@@ -155,6 +159,7 @@ const handlersWith = (party: Layer.Layer<Party>) =>
     Layer.provide(Queue.layerMemory),
     Layer.provide(KaraokePrep.layerNone),
     Layer.provide(KeyShifts.layerNone),
+    Layer.provide(MusicVideos.layerNone),
     Layer.provide(ScoreBook.layer.pipe(Layer.provide(Database.layerMemory)))
   )
 
@@ -198,7 +203,8 @@ const PrefetchHooks = Layer.mergeAll(
 /**
  * YouTube audio: yt-dlp links, the disk cache and the prefetcher, the vocal
  * separation and charting of the queue's songs once they are downloaded, and
- * their key changes, taking turns (`KaraokeJobs`). Needs the `Queue`,
+ * their key changes, taking turns (`KaraokeJobs`), and their music videos
+ * (`video/`). Needs the `Queue`,
  * `Catalog`, `TimedLyrics` and the platform's FileSystem, Path and
  * ChildProcessSpawner (NodeServices).
  */
@@ -207,12 +213,17 @@ const AudioLive = PrefetcherLive.pipe(
   Layer.provideMerge(KeyShiftsLive),
   Layer.provideMerge(KaraokePrepLive.pipe(Layer.provide(ChartLyrics.layer))),
   Layer.provideMerge(KaraokeJobs.layer),
+  Layer.provideMerge(MusicVideosLayer.pipe(Layer.provide(VideoSearch.layer))),
+  Layer.provideMerge(VideoStoreLive),
   Layer.provideMerge(AudioStoreLive),
   Layer.provideMerge(AudioSourceLive)
 )
 
-/** `/audio/:videoId` and `/audio/:videoId/loudness` are plain router routes, outside the HttpApi contract (see audio/routes.ts). */
-const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(Layer.provide(Loudness.layer))
+/**
+ * `/audio/:videoId`, `/audio/:videoId/loudness` and `/video/:musicVideoId` are plain router routes, outside the
+ * HttpApi contract (see audio/routes.ts).
+ */
+const AudioServing = Layer.mergeAll(AudioRoutes, VideoRoutes, QueuePrefetchLive).pipe(Layer.provide(Loudness.layer))
 
 /**
  * Full server routes. Shares one SQLite-backed `Queue` and `ScoreBook` (in `KARAOKE_DATA_DIR`),
