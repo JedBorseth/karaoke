@@ -18,7 +18,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { AudioStore } from "../audio/audioStore.ts"
 import { Queue } from "../Queue.ts"
 import type { TrackFile } from "./cache.ts"
-import { KaraokeJobs } from "./jobs.ts"
+import { KaraokeJobs, KILL_GRACE } from "./jobs.ts"
 import {
   type CachedRender,
   durationOf,
@@ -28,7 +28,6 @@ import {
   type KeySource,
   type KeyState,
   nextRender,
-  PART_SUFFIX,
   parseRenderFile,
   progressFraction,
   progressSecondsOf,
@@ -40,6 +39,7 @@ import {
   withKeys
 } from "./keys.ts"
 import { KaraokePrep } from "./service.ts"
+import { dropStrayTemps, tempPath, thisProcess } from "./temp.ts"
 
 /*
  * Key changes: each queue entry that asks for another key gets its backing
@@ -113,19 +113,10 @@ export const KeyShiftsLive = Layer.effect(KeyShifts)(
     const filesIn = (videoId: string) =>
       fs.readDirectory(path.join(directory, videoId)).pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))
 
-    // No render is going yet, so every `.part` file is a leftover.
-    yield* Effect.forEach(
-      yield* songFolders,
-      (videoId) =>
-        Effect.flatMap(filesIn(videoId), (files) =>
-          Effect.forEach(
-            Arr.filter(files, (file) => file.endsWith(PART_SUFFIX)),
-            (file) => Effect.ignore(fs.remove(path.join(directory, videoId, file))),
-            { discard: true }
-          )
-        ),
-      { discard: true }
-    )
+    // Renders a server that is gone left half written (a server still stopping finishes with its own).
+    yield* Effect.forEach(yield* songFolders, (videoId) => dropStrayTemps(fs, path, path.join(directory, videoId)), {
+      discard: true
+    })
 
     // RUBBERBAND
 
@@ -198,18 +189,23 @@ export const KeyShiftsLive = Layer.effect(KeyShifts)(
       Effect.gen(function* () {
         const id = renderId(render)
         const handle = yield* spawner.spawn(
-          ChildProcess.make("nice", [
-            "-n",
-            "19",
-            ffmpeg,
-            ...renderArgs({
-              input,
-              output,
-              semitones: render.keyShift,
-              // The original has its vocals in it: keep their formants.
-              formant: render.source === "original"
-            })
-          ])
+          ChildProcess.make(
+            "nice",
+            [
+              "-n",
+              "19",
+              ffmpeg,
+              ...renderArgs({
+                input,
+                output,
+                semitones: render.keyShift,
+                // The original has its vocals in it: keep their formants.
+                formant: render.source === "original"
+              })
+            ],
+            // Stopped with the server: ffmpeg gets SIGTERM when the job is interrupted, and SIGKILL if it lingers.
+            { forceKillAfter: KILL_GRACE }
+          )
         )
         const log: Array<string> = []
         let duration = 0
@@ -299,7 +295,9 @@ export const KeyShiftsLive = Layer.effect(KeyShifts)(
                   Effect.mapError((error) => new RenderError({ message: `The song's audio is gone: ${error.message}` }))
                 )
         const output = pathOf(render)
-        const part = `${output}${PART_SUFFIX}`
+        // Written aside under this process's own name, so a server restarted
+        // while this one stops never writes the same file.
+        const part = tempPath(output, thisProcess)
         yield* jobs.run(
           Effect.gen(function* () {
             yield* fs
@@ -318,17 +316,23 @@ export const KeyShiftsLive = Layer.effect(KeyShifts)(
         yield* evict
       }).pipe(
         Effect.catch((error) =>
-          Effect.andThen(
-            Effect.logWarning("Changing the key failed", renderId(render), error.message),
-            update((s) => ({
+          Effect.gen(function* () {
+            // Another server process (one stopping as this one started) may have finished it.
+            if (yield* isRendered(render)) {
+              yield* Effect.logInfo("The key was rendered after all", renderId(render), error.message)
+              yield* update((s) => ({ ...s, rendered: new Set([...s.rendered, renderId(render)]) }))
+              return
+            }
+            yield* Effect.logWarning("Changing the key failed", renderId(render), error.message)
+            yield* update((s) => ({
               ...s,
               failures: new Map([...s.failures, [renderId(render), { message: error.message, at: Date.now() }]])
             }))
-          )
+          })
         ),
         Effect.ensuring(
           Effect.andThen(
-            Effect.ignore(fs.remove(`${pathOf(render)}${PART_SUFFIX}`, { force: true })),
+            Effect.ignore(fs.remove(tempPath(pathOf(render), thisProcess), { force: true })),
             update((s) => ({ ...s, working: Option.none() }))
           )
         ),
