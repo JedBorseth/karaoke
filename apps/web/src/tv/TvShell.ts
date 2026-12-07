@@ -32,13 +32,8 @@ import { TvJoin } from "./TvJoin.ts"
 import { TvMicPanel } from "./TvMicPanel.ts"
 import { TvVisuals } from "./visuals/TvVisuals.ts"
 
-/** How many singers in line fit on screen while the stage is open. */
-const upNextShown = 5
-/**
- * While someone is on stage the lanes and lyrics need the room, so the
- * up-next list shrinks to the next singer on one line.
- */
-const upNextShownOnStage = 1
+/** How many singers in line fit in the side column under the join code. */
+const upNextShown = 3
 
 /** What the lyrics panel says while nobody is singing. */
 export const idleLyric = "Grab a mic and sing it loud"
@@ -160,38 +155,51 @@ const NowSinging = (h: H, state: QueueState, now: number | null) => {
   )
 }
 
-const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>, onStage: boolean) => {
-  const shown = onStage ? upNextShownOnStage : upNextShown
-  return h.section.attr("aria-labelledby", "up-next-heading").children(
-    h.h2
-      .attr("id", "up-next-heading")
-      .class("text-2xl font-bold tracking-[0.3em] text-white/60 uppercase")
-      .children("Up next"),
-    entries.length === 0
-      ? h.p.class("mt-3 text-3xl text-white/50").children("Nobody yet")
-      : h.ol.class("mt-3 flex flex-col gap-3").children(
-          entries.slice(0, shown).map((entry, index) =>
-            h.li
-              .key(entry.id)
-              .class("flex items-center gap-6 text-4xl")
-              .children(
-                h.span.class("w-12 shrink-0 text-right font-black text-white/40").children(String(index + 1)),
-                entry.song.artworkUrl !== undefined &&
-                  h.img
-                    .attrs({ src: entry.song.artworkUrl, alt: "" })
-                    .class("h-12 w-12 shrink-0 rounded-lg object-cover"),
-                h.span.class("shrink-0 font-bold").children(entry.singer),
-                h.span.class("min-w-0 truncate text-white/60").children(entry.song.title),
-                entry.keyShift !== 0 &&
-                  h.span.class("shrink-0 text-2xl font-semibold text-glow").children(keyLabel(entry.keyShift)),
-                Prep(h, "ml-auto text-2xl", prepLabel(entry.prep))
-              )
-          ),
-          entries.length > shown &&
-            h.li.class("pl-18 text-3xl text-white/50").children(`+${entries.length - shown} more`)
-        )
-  )
-}
+/**
+ * Who sings next, in the side column under the join code, so the left
+ * column keeps its height for the singer, the lanes and the lyrics.
+ */
+const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>) =>
+  h.section
+    .attr("aria-labelledby", "up-next-heading")
+    .class("flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl bg-panel/80 px-8 py-6")
+    .children(
+      h.h2
+        .attr("id", "up-next-heading")
+        .class("text-xl font-bold tracking-[0.3em] text-white/60 uppercase")
+        .children("Up next"),
+      entries.length === 0
+        ? h.p.class("mt-4 text-2xl text-white/50").children("Nobody yet")
+        : h.ol.class("up-next-list mt-4 flex min-h-0 flex-1 flex-col gap-3 overflow-hidden").children(
+            entries.slice(0, upNextShown).map((entry, index) =>
+              h.li
+                .key(entry.id)
+                .class("flex shrink-0 items-center gap-4")
+                .children(
+                  h.span.class("w-7 shrink-0 text-right text-2xl font-black text-white/40").children(String(index + 1)),
+                  entry.song.artworkUrl !== undefined &&
+                    h.img
+                      .attrs({ src: entry.song.artworkUrl, alt: "" })
+                      .class("h-14 w-14 shrink-0 rounded-lg object-cover"),
+                  h.div
+                    .class("flex min-w-0 flex-1 flex-col")
+                    .children(
+                      h.p
+                        .class("flex items-baseline gap-3")
+                        .children(
+                          h.span.class("min-w-0 truncate text-2xl font-bold").children(entry.singer),
+                          entry.keyShift !== 0 &&
+                            h.span.class("shrink-0 text-lg font-semibold text-glow").children(keyLabel(entry.keyShift))
+                        ),
+                      h.p.class("truncate text-lg text-white/60").children(entry.song.title),
+                      Prep(h, "text-base", prepLabel(entry.prep))
+                    )
+                )
+            ),
+            entries.length > upNextShown &&
+              h.li.class("shrink-0 pl-11 text-2xl text-white/50").children(`+${entries.length - upNextShown} more`)
+          )
+    )
 
 const formatOffset = (ms: number) => `${ms > 0 ? "+" : ""}${ms} ms`
 
@@ -279,7 +287,7 @@ const LyricsPanel = (
   const note = entry === undefined ? undefined : playbackNote(status, entry, countingIn)
   return h.section
     .attr("aria-label", "Lyrics")
-    .class("lyrics-panel flex flex-col gap-6 rounded-3xl bg-panel/80 px-12 py-8")
+    .class("lyrics-panel flex flex-1 flex-col gap-6 rounded-3xl bg-panel/80 px-12 py-8")
     .onMount(FollowSongClock({ videoId: entry?.song.videoId ?? null, lines }))
     .children(
       h.div.class("lyrics-window").children(
@@ -425,11 +433,12 @@ export const TvShellNoDeps = Html.component({
   view: (h, model) => {
     const current = onStageOf(h.queries.queue)
     const status = statusOf(h.queries.playback)
+    const queue = AsyncResult.isSuccess(h.queries.queue) ? h.queries.queue.value : undefined
     return h.main.class("flex h-dvh cursor-none gap-12 overflow-hidden p-12").children(
       Visuals(h, current),
       h.div.class("flex min-w-0 flex-1 flex-col gap-8").children(
-        // Takes what the lyrics leave, and clips rather than pushing them off screen.
-        h.div.class("min-h-0 flex-1 overflow-hidden").children(
+        // The stage takes what it needs, and clips rather than pushing the lyrics off screen.
+        h.div.class("min-h-0 overflow-hidden").children(
           AsyncResult.match(h.queries.queue, {
             onInitial: () => h.p.class("text-5xl text-white/60").children("Connecting to the karaoke server…"),
             onFailure: () =>
@@ -439,12 +448,12 @@ export const TvShellNoDeps = Html.component({
                 NowSinging(h, state, model.now),
                 TvScoring(h, {
                   props: { stage: state.session.stage, keyShift: scoringKeyShift(status, state.session.stage) }
-                }),
-                UpNext(h, upNext(state), state.session.stage._tag !== "Idle")
+                })
               )
           })
         ),
-        h.div.class("shrink-0").children(
+        // The lyrics never shrink, and take all the height the stage leaves.
+        h.div.class("flex shrink-0 grow flex-col").children(
           LyricsPanel(h, {
             // Once the song is over its lines are done: the panel goes back to its idle words.
             entry: isSongOver(h.queries.queue) ? undefined : current,
@@ -455,7 +464,9 @@ export const TvShellNoDeps = Html.component({
           })
         )
       ),
-      TvJoin(h, { props: { joinUrl: h.props.joinUrl } }),
+      h.div
+        .class("flex w-[26rem] shrink-0 flex-col gap-6")
+        .children(TvJoin(h, { props: { joinUrl: h.props.joinUrl } }), queue !== undefined && UpNext(h, upNext(queue))),
       TvMicPanel(h, {}),
       model.showingOffset &&
         status !== undefined &&
