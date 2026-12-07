@@ -24,6 +24,7 @@ import { Queue } from "../src/Queue.ts"
 import { Session } from "../src/session/Session.ts"
 import type { ShowAnalysis } from "../src/show/analysis.ts"
 import { composeShow } from "../src/show/compose.ts"
+import { MusicVideos } from "../src/video/service.ts"
 
 const READY = SongId.make("BSTsnWoslP4")
 const SEPARATING = SongId.make("mM3Vmn4pdog")
@@ -135,6 +136,7 @@ const TestLayer = Layer.mergeAll(QueueHandlers, KaraokeHandlers).pipe(
   Layer.provide(Catalog.makeMemoryLayer(SEED_SONGS)),
   Layer.provide(FakePrepLayer),
   Layer.provide(KeyShifts.layerNone),
+  Layer.provide(MusicVideos.layerNone),
   Layer.provideMerge(FakeStatusesLayer),
   // Node's platform, so tracks are served from real files.
   Layer.provideMerge(NodeHttpServer.layerHttpServices)

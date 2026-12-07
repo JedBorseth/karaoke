@@ -1,6 +1,7 @@
 // Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
 
 import { BURST_SECONDS, type Frame, MAX_BURSTS, quietFrame } from "../show/choreography.ts"
+import { type Picture, pictureAt } from "../show/picture.ts"
 import { LETTERBOXED_HOST } from "./coverPixels.ts"
 import { calmMusic, FBM_SIDE, fbmPixels, SPECTRUM_BANDS } from "./noise.ts"
 import { type CoverColors, type CoverPalette, DEFAULT_PALETTE, fromHsv, type Rgb, toHex } from "./palette.ts"
@@ -36,8 +37,10 @@ import warp from "./shaders/warp.glsl?raw"
  * 3. trails: the last finished picture, zoomed, turned and dimmed, under
  *    the new one;
  * 4. bloom: the brightest parts blurred wide, five sizes down and back up;
- * 5. the screen: shockwave, color fringes, flash, tone mapping, vignette,
- *    grain, and a darker, flash-free patch behind the lyrics.
+ * 5. the screen: shockwave, color fringes, flash and tone mapping, all
+ *    laid as light over the picture under it (the cover or the music
+ *    video, `show/picture.ts`), then vignette, grain, and a darker,
+ *    flash-free patch behind the lyrics.
  *
  * Up to 60 frames a second (a GTX 1060 keeps 60 at 1920 × 1080 in every
  * scene), nothing while the page is hidden. With `prefers-reduced-motion`
@@ -77,8 +80,14 @@ export interface Protect {
   readonly bottom: number
 }
 
+/** What to draw at one moment: the show's frame, and the picture under it. */
+export interface Shot {
+  readonly frame: Frame
+  readonly picture: Picture
+}
+
 /** Says what to draw at a `performance.now()`; null for the quiet idle picture. */
-export type Director = (now: number) => Frame | null
+export type Director = (now: number) => Shot | null
 
 export interface Visuals {
   /** `webgl` while the scenes draw; `gradient` without WebGL 2. */
@@ -89,6 +98,8 @@ export interface Visuals {
   readonly direct: (director: Director) => void
   /** Keeps a patch dark and flash-free (the lyrics panel); null for none. */
   readonly protect: (area: Protect | null) => void
+  /** The music video to draw when a shot asks for it; null for none. */
+  readonly video: (element: HTMLVideoElement | null) => void
   /** Stops drawing and removes everything it added to the host. */
   readonly dispose: () => void
 }
@@ -245,6 +256,7 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
       },
       direct: () => {},
       protect: () => {},
+      video: () => {},
       dispose: () => {
         host.style.background = ""
       }
@@ -297,13 +309,22 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
     gl.deleteFramebuffer(t.framebuffer)
   }
 
-  // Unit 0: the fractal noise; unit 1: the spectrum; unit 2: the cover.
+  // Unit 0: the fractal noise; unit 1: the spectrum; unit 2: the cover
+  // (or the video, when the scene folds it); for the screen, unit 5 the
+  // cover and unit 6 the video.
   const fbm = dataTexture(gl, FBM_SIDE, FBM_SIDE, "rgba", true, fbmPixels())
   const spectrumBands = new Uint8Array(SPECTRUM_BANDS)
   const spectrum = dataTexture(gl, SPECTRUM_BANDS, 1, "r", false, spectrumBands)
   const coverTexture = dataTexture(gl, 1, 1, "rgba", false, new Uint8Array([0, 0, 0, 255]))
   let hasCover = false
   let coverUrl: string | null = null
+  let coverAspect = 1
+  const videoTexture = dataTexture(gl, 1, 1, "rgba", false, new Uint8Array([0, 0, 0, 255]))
+  let videoElement: HTMLVideoElement | null = null
+  let videoAspect = 16 / 9
+  // The video's time when its texture was last filled, so a frame is uploaded once.
+  let videoUploadedAt = -1
+  let hasVideoFrame = false
   // An empty vertex array: full-screen triangles and sparks come from gl_VertexID.
   const vertexArray = gl.createVertexArray()
   gl.bindVertexArray(vertexArray)
@@ -384,6 +405,10 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, cropped)
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+      // Its smaller sizes are the backdrop's blur.
+      gl.generateMipmap(gl.TEXTURE_2D)
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR)
+      coverAspect = width / cropped.height
       hasCover = true
     }
     image.src = url
@@ -426,7 +451,26 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
     gl.viewport(0, 0, width, height)
   }
 
-  const drawScene = (scene: SceneName, f: Frame, width: number, height: number): boolean => {
+  /** Fills the video's texture with its newest frame; whether it has one to show. */
+  const uploadVideo = (): boolean => {
+    const element = videoElement
+    if (element === null || element.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || element.videoWidth === 0) {
+      hasVideoFrame = false
+      return false
+    }
+    if (element.currentTime !== videoUploadedAt || !hasVideoFrame) {
+      gl.bindTexture(gl.TEXTURE_2D, videoTexture)
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true)
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, element)
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false)
+      videoUploadedAt = element.currentTime
+      videoAspect = element.videoWidth / element.videoHeight
+      hasVideoFrame = true
+    }
+    return true
+  }
+
+  const drawScene = (scene: SceneName, f: Frame, width: number, height: number, folding: boolean): boolean => {
     const program = sceneProgram(scene)
     if (program === null) return false
     gl.useProgram(program.program)
@@ -450,7 +494,7 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
     u.f("uImpact", f.impact)
     u.f("uBeat", f.beat)
     u.f("uBar", f.bar)
-    u.f("uHasCover", hasCover ? 1 : 0)
+    u.f("uHasCover", hasCover || folding ? 1 : 0)
     u.v3("uKeyColor", keyColor)
     u.v3("uColorA", colors[0])
     u.v3("uColorB", colors[1])
@@ -483,9 +527,9 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
     gl.disable(gl.BLEND)
   }
 
-  const idleFrame = (seconds: number): Frame => {
+  const idleShot = (seconds: number): Shot => {
     const music = calmMusic(seconds)
-    return {
+    const frame: Frame = {
       ...quietFrame(idleScene),
       intensity: 0.25 + 0.35 * music.energy,
       bass: music.bass,
@@ -494,15 +538,22 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
       brightness: music.bands[2],
       speed: 0.5 + 0.7 * music.energy
     }
+    // Waiting on a song: its cover, as a card.
+    return { frame, picture: pictureAt(frame, { t: 0, seed, plan: null, duration: 0, hasCover, video: 0 }) }
   }
 
   const draw = (now: number) => {
     const seconds = (now - started) / 1000
     const dt = Math.min(0.1, (now - lastDraw) / 1000)
     lastDraw = now
-    const directed = director(now) ?? idleFrame(seconds)
+    const shot = director(now) ?? idleShot(seconds)
+    const directed = shot.frame
     // A room that asked for less motion gets the show without its flashes, shockwaves and sparks.
     const f = calmer.matches ? { ...directed, flash: 0, shock: 0, bursts: [], impact: directed.impact * 0.4 } : directed
+    const picture = shot.picture
+    const wantsVideo = picture.video > 0.001 || picture.foldVideo
+    const videoReady = wantsVideo && uploadVideo()
+    const folding = picture.foldVideo && videoReady
     drive += dt * f.speed
 
     const goal = target.palette.colors
@@ -523,17 +574,17 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
     bindTexture(0, fbm)
     bindTexture(1, spectrum)
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, SPECTRUM_BANDS, 1, gl.RED, gl.UNSIGNED_BYTE, spectrumBands)
-    bindTexture(2, coverTexture)
+    bindTexture(2, folding ? videoTexture : coverTexture)
 
     // 1. The scene, over the one it is fading in from.
     drawTo(scene, width, height)
     if (f.previous !== null && f.fade < 1) {
-      if (!drawScene(f.previous, f, width, height)) return fallBack()
+      if (!drawScene(f.previous, f, width, height, folding)) return fallBack()
       gl.enable(gl.BLEND)
       gl.blendColor(0, 0, 0, f.fade)
       gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA)
     }
-    const drew = drawScene(f.scene, f, width, height)
+    const drew = drawScene(f.scene, f, width, height, folding)
     gl.disable(gl.BLEND)
     if (!drew) return fallBack()
 
@@ -613,6 +664,27 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
     s.f("uVignette", 0.6)
     s.f("uGrain", 0.03)
     s.f("uTime", seconds % 1000)
+    bindTexture(5, coverTexture)
+    bindTexture(6, videoTexture)
+    s.i("uCover", 5)
+    s.i("uVideo", 6)
+    const coverOn = hasCover ? 1 : 0
+    s.f("uCoverAspect", coverAspect)
+    s.f("uBackdrop", picture.backdrop * coverOn)
+    s.f("uBlur", picture.blur)
+    s.f("uCard", picture.card * coverOn)
+    s.f("uCardScale", 1 + 0.035 * f.kick * f.intensity + 0.02 * Math.sin(seconds * 0.7))
+    s.f("uVideoAspect", videoAspect)
+    s.f("uVideoLevel", videoReady ? picture.video : 0)
+    s.f("uGrade", picture.grade)
+    // Without the video it asked for, the scenes' light comes back in full.
+    s.f("uLights", videoReady || picture.video === 0 ? picture.lights : 1)
+    s.f("uZoom", picture.zoom)
+    s.v2("uPan", picture.panX, picture.panY)
+    s.f("uPictureGain", (0.85 + 0.25 * f.kick * f.intensity + 0.2 * f.impact) * (1 - 0.6 * f.tension * f.tension))
+    s.v3("uColorA", colors[0])
+    s.v3("uColorC", colors[2])
+    s.v3("uColorD", colors[3])
     const box = protectArea
     const hostWidth = host.clientWidth
     const hostHeight = host.clientHeight
@@ -710,6 +782,11 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
     protect: (area) => {
       protectArea = area
     },
+    video: (element) => {
+      videoElement = element
+      videoUploadedAt = -1
+      hasVideoFrame = false
+    },
     dispose: () => {
       disposed = true
       for (const cleanup of cleanups.splice(0)) cleanup()
@@ -720,6 +797,7 @@ export const mountVisuals = (host: HTMLElement): Visuals => {
       gl.deleteTexture(fbm)
       gl.deleteTexture(spectrum)
       gl.deleteTexture(coverTexture)
+      gl.deleteTexture(videoTexture)
       gl.deleteVertexArray(vertexArray)
       canvas.remove()
       host.style.background = ""

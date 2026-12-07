@@ -15,6 +15,7 @@ import { KaraokePrep } from "../src/karaoke/service.ts"
 import { Party } from "../src/party/Party.ts"
 import { Queue } from "../src/Queue.ts"
 import { Session } from "../src/session/Session.ts"
+import { MusicVideos } from "../src/video/service.ts"
 
 const [first, second] = SEED_SONGS
 if (first === undefined || second === undefined) throw new Error("Not enough seed songs")
@@ -62,6 +63,7 @@ const testLayer = (available: boolean) =>
     Layer.provide(Catalog.makeMemoryLayer(SEED_SONGS)),
     Layer.provide(KaraokePrep.layerNone),
     Layer.provide(fakeKeys(available)),
+    Layer.provide(MusicVideos.layerNone),
     Layer.provideMerge(NodeHttpServer.layerHttpServices)
   )
 

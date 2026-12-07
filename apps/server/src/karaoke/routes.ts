@@ -3,6 +3,7 @@ import { Effect, Option } from "effect"
 import { HttpPlatform } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { audioFileResponse } from "../audio/routes.ts"
+import { MusicVideos } from "../video/service.ts"
 import type { KaraokePart } from "./cache.ts"
 import { chartFor } from "./chart.ts"
 import { KeyShifts } from "./keyService.ts"
@@ -15,7 +16,8 @@ import { KaraokePrep } from "./service.ts"
  * `/audio/:videoId`. 404 (`KaraokeTrackNotReady`) until the song's prep
  * status is `Ready`. `GET /karaoke/:videoId/chart` is its melody and word
  * timing, in the key asked for, and `GET /karaoke/:videoId/show` its show
- * (the TV's visuals' cues), once worked out.
+ * (the TV's visuals' cues), once worked out. `GET /karaoke/:videoId/video`
+ * is its music video, lined up with it (`../video/`).
  *
  * `/karaoke/:videoId/keys/:keyShift/{instrumental,original}.m4a`: the
  * backing track moved to another key, rendered for queue entries that ask
@@ -25,13 +27,14 @@ import { KaraokePrep } from "./service.ts"
 /** A track can be made again (a new separation version), so browsers keep it a day, not for good. */
 const CACHE_CONTROL = "public, max-age=86400"
 
-/** Needs `KaraokePrep` and `KeyShifts`. */
+/** Needs `KaraokePrep`, `KeyShifts` and `MusicVideos`. */
 export const KaraokeHandlers = HttpApiBuilder.group(
   Api,
   "karaoke",
   Effect.fn(function* (handlers) {
     const prep = yield* KaraokePrep
     const keys = yield* KeyShifts
+    const musicVideos = yield* MusicVideos
     // Serving a file needs the platform; handlers get it here, once.
     const platform = yield* HttpPlatform.HttpPlatform
     const serve =
@@ -77,6 +80,7 @@ export const KaraokeHandlers = HttpApiBuilder.group(
         Effect.flatMap(prep.show(params.videoId), (show) =>
           Option.isSome(show) ? Effect.succeed(show.value) : Effect.fail(new ShowNotReady({ videoId: params.videoId }))
         ),
+      musicVideo: ({ params }) => musicVideos.get(params.videoId),
       shiftedInstrumental: serveShifted("instrumental"),
       shiftedOriginal: serveShifted("original")
     })

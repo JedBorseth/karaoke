@@ -8,6 +8,9 @@ import {
   type KeyChangeUnavailable,
   type Lyrics,
   type LyricsNotFound,
+  type MusicVideo,
+  type MusicVideoNotReady,
+  type NoMusicVideo,
   type NothingOnStage,
   type NotSinging,
   type Party,
@@ -81,6 +84,10 @@ export class KaraokeApi extends Context.Service<
     readonly chart: (videoId: SongId, keyShift?: number) => Effect.Effect<Chart, KaraokeTrackNotReady | ApiUnavailable>
     /** What the TV's visuals are cued from, once the server has worked it out (after the backing track). */
     readonly show: (videoId: SongId) => Effect.Effect<Show, ShowNotReady | ApiUnavailable>
+    /** The song's music video and where it lines up with the song, once the server has found it. */
+    readonly musicVideo: (
+      videoId: SongId
+    ) => Effect.Effect<MusicVideo, MusicVideoNotReady | NoMusicVideo | ApiUnavailable>
     /** Keeps a take's scores in the score book, once its results show. */
     readonly recordScores: (scores: TakeScores) => Effect.Effect<RecordedTake, TakeNotFinished | ApiUnavailable>
     /** The high scores on connect and after every take kept. Reconnects on its own. */
@@ -155,6 +162,7 @@ export class KaraokeApi extends Context.Service<
             .chart({ params: { videoId }, query: keyShift === 0 ? {} : { keyShift } })
             .pipe(Effect.catchTags(transport)),
         show: (videoId) => client.karaoke.show({ params: { videoId } }).pipe(Effect.catchTags(transport)),
+        musicVideo: (videoId) => client.karaoke.musicVideo({ params: { videoId } }).pipe(Effect.catchTags(transport)),
         recordScores: (payload) =>
           client.scores.record({ payload }).pipe(
             Effect.retry({

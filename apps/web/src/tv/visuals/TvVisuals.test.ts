@@ -6,56 +6,79 @@ import { SongId } from "@karaoke/api"
 import { Effect, Layer } from "effect"
 import { KeyValueStore } from "effect/persistence"
 import { PaintVisuals } from "./PaintVisuals.ts"
-import { LoadVisualsSetting, SaveVisualsSetting, TvVisualsMessage, TvVisualsNoDeps, visualsKey } from "./TvVisuals.ts"
+import {
+  LoadVisualsSetting,
+  modeOf,
+  SaveVisualsSetting,
+  TvVisualsMessage,
+  TvVisualsNoDeps,
+  visualsKey
+} from "./TvVisuals.ts"
 
 const cover = "https://lh3.googleusercontent.com/cover=w544-h544"
 const videoId = SongId.make("dQw4w9WgXcQ")
 const props = { cover, seed: "e1", videoId }
 const visuals = Locator.attr("data-visuals")
-const toggle = HtmlLocator.role("button", { name: "Visuals (V)" })
+const toggle = (mode: string) => HtmlLocator.role("button", { name: `Visuals: ${mode} (V)` })
 
 describe("TvVisuals", () => {
-  it.effect("paints the song's cover once it knows the host left the visuals on", () =>
+  it.effect("plays the song's music video over its cover once it knows how the host left the visuals", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(TvVisualsNoDeps, props)
       s.expectExact(LoadVisualsSetting)
         .expect(visuals)
         .toBeAbsent()
-        .resolve(LoadVisualsSetting, TvVisualsMessage.CompletedLoadVisualsSetting({ enabled: true }))
-        .expectMount(PaintVisuals({ cover, seed: "e1", videoId }))
-        .expect(toggle)
+        .resolve(LoadVisualsSetting, TvVisualsMessage.CompletedLoadVisualsSetting({ mode: "Video" }))
+        .expectMount(PaintVisuals({ ...props, musicVideo: true }))
+        .expect(toggle("Music video"))
         .toHaveAttributes({ "aria-pressed": "true" })
     })
   )
 
-  it.effect("turns off with the V key and remembers it", () =>
+  it.effect("steps to the visuals alone, then off, with the V key, and remembers each", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(TvVisualsNoDeps, props)
-      s.resolve(LoadVisualsSetting, TvVisualsMessage.CompletedLoadVisualsSetting({ enabled: true }))
-        .expectMount(PaintVisuals({ cover, seed: "e1", videoId }))
+      s.resolve(LoadVisualsSetting, TvVisualsMessage.CompletedLoadVisualsSetting({ mode: "Video" }))
+        .expectMount(PaintVisuals({ ...props, musicVideo: true }))
         .fireDocument("keydown", { key: "v" })
         .expectExact(SaveVisualsSetting)
-      assert.deepStrictEqual(s.pending[0]?.command.args, { enabled: false })
+      assert.deepStrictEqual(s.pending[0]?.command.args, { mode: "Visuals" })
+      s.resolve(SaveVisualsSetting, Component.noop)
+        .expectMount(PaintVisuals({ ...props, musicVideo: false }))
+        .expect(toggle("Visuals"))
+        .toHaveAttributes({ "aria-pressed": "true" })
+        .fireDocument("keydown", { key: "v" })
+        .expectExact(SaveVisualsSetting)
+      assert.deepStrictEqual(s.pending[0]?.command.args, { mode: "Off" })
       s.resolve(SaveVisualsSetting, Component.noop)
         .expect(visuals)
         .toBeAbsent()
-        .expect(toggle)
+        .expect(toggle("Off"))
         .toHaveAttributes({ "aria-pressed": "false" })
     })
   )
 
-  it.effect("stays off on a TV that turned them off, until the button turns them on", () =>
+  it.effect("stays off on a TV that turned them off, until the button turns them back on", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(TvVisualsNoDeps, { cover: null, seed: "stage", videoId: null })
-      s.resolve(LoadVisualsSetting, TvVisualsMessage.CompletedLoadVisualsSetting({ enabled: false }))
+      s.resolve(LoadVisualsSetting, TvVisualsMessage.CompletedLoadVisualsSetting({ mode: "Off" }))
         .expect(visuals)
         .toBeAbsent()
-        .click(toggle)
+        .click(toggle("Off"))
         .expectExact(SaveVisualsSetting)
         .resolve(SaveVisualsSetting, Component.noop)
-        .expectMount(PaintVisuals({ cover: null, seed: "stage", videoId: null }))
+        .expectMount(PaintVisuals({ cover: null, seed: "stage", videoId: null, musicVideo: true }))
     })
   )
+})
+
+describe("modeOf", () => {
+  it("reads the stored setting, keeping a TV from before the music video on the visuals alone", () => {
+    assert.strictEqual(modeOf(undefined), "Video")
+    assert.strictEqual(modeOf("video"), "Video")
+    assert.strictEqual(modeOf("on"), "Visuals")
+    assert.strictEqual(modeOf("off"), "Off")
+  })
 })
 
 it.layer(
@@ -66,15 +89,15 @@ it.layer(
     buildPerTest: true
   }
 )("the visuals setting", (it) => {
-  it.effect("is on until the host turns it off, and is kept in storage", () =>
+  it.effect("is the music video until the host chooses otherwise, and is kept in storage", () =>
     Effect.gen(function* () {
       const load = LoadVisualsSetting.make().effect
-      assert.deepStrictEqual(yield* load, TvVisualsMessage.CompletedLoadVisualsSetting({ enabled: true }))
-      yield* SaveVisualsSetting.make({ enabled: false }).effect
+      assert.deepStrictEqual(yield* load, TvVisualsMessage.CompletedLoadVisualsSetting({ mode: "Video" }))
+      yield* SaveVisualsSetting.make({ mode: "Off" }).effect
       assert.strictEqual(yield* (yield* KeyValueStore.KeyValueStore).get(visualsKey), "off")
-      assert.deepStrictEqual(yield* load, TvVisualsMessage.CompletedLoadVisualsSetting({ enabled: false }))
-      yield* SaveVisualsSetting.make({ enabled: true }).effect
-      assert.deepStrictEqual(yield* load, TvVisualsMessage.CompletedLoadVisualsSetting({ enabled: true }))
+      assert.deepStrictEqual(yield* load, TvVisualsMessage.CompletedLoadVisualsSetting({ mode: "Off" }))
+      yield* SaveVisualsSetting.make({ mode: "Visuals" }).effect
+      assert.deepStrictEqual(yield* load, TvVisualsMessage.CompletedLoadVisualsSetting({ mode: "Visuals" }))
     })
   )
 })
