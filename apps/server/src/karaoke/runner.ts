@@ -49,10 +49,13 @@ const concat = (chunks: ReadonlyArray<Uint8Array>): Uint8Array => {
 }
 
 /** Runs ffmpeg to the end, failing with the tail of its log. */
-const ffmpegRun = (command: ChildProcess.Command, what: string) =>
+const ffmpegRun = (command: ChildProcess.StandardCommand, what: string) =>
   Effect.gen(function* () {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner
-    const handle = yield* spawner.spawn(command)
+    // In the runner's own process group, so the server stopping the runner stops its ffmpeg with it.
+    const handle = yield* spawner.spawn(
+      ChildProcess.make(command.command, command.args, { ...command.options, detached: false })
+    )
     const [chunks, log, exitCode] = yield* Effect.all(
       [Stream.runCollect(handle.stdout), Stream.mkString(Stream.decodeText(handle.stderr)), handle.exitCode],
       { concurrency: "unbounded" }

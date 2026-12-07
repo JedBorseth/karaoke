@@ -36,9 +36,6 @@ export const renderFile = (render: KeyRender): readonly [folder: string, file: s
   `${render.keyShift}.${render.source}.m4a`
 ]
 
-/** The suffix of a render being written; renamed into place when done. */
-export const PART_SUFFIX = ".part"
-
 /** A render file's name back to its key and source, if it is one. */
 export const parseRenderFile = (videoId: string, file: string): Option.Option<KeyRender> => {
   const match = /^(-?\d+)\.(instrumental|original)\.m4a$/.exec(file)

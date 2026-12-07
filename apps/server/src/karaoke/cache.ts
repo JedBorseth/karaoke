@@ -1,12 +1,15 @@
 // Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
 
 import { Array as Arr, Effect, type FileSystem, Option, Order, type Path, Schema } from "effect"
+import { dropStrayTemps, isTemp, type TempOwner, tempPath, thisProcess } from "./temp.ts"
 
 /*
  * Karaoke tracks on disk: a folder per song, `<videoId>/`, holding
  * `instrumental.m4a`, `vocals.m4a`, the vocals' pitch track (`pitch.json`),
  * and `track.json`, written last, so a folder is a track only once it has
- * it. The song's chart (`chart.json`) is added to a made track's folder. A track being made goes in `<videoId>.part/` and becomes `<videoId>/`
+ * it. The song's chart (`chart.json`) is added to a made track's folder.
+ * A track being made goes in a folder of the server process's own
+ * (`<videoId>.<pid>-<token>.part/`, see `temp.ts`) and becomes `<videoId>/`
  * in one rename. The folders are kept under a size cap, the least recently
  * used dropped first (`track.json`'s modification time marks the last use),
  * and songs still in the queue are never dropped.
@@ -22,7 +25,6 @@ export const PARTS = ["instrumental", "vocals"] as const
 export type KaraokePart = (typeof PARTS)[number]
 
 const TRACK_FILE = "track.json"
-const PART_SUFFIX = ".part"
 /** Evicting stops once the cache is this share of its cap. */
 const EVICT_TO_FRACTION = 0.9
 
@@ -95,11 +97,11 @@ export interface KaraokeCache {
   readonly readText: (videoId: string, name: string) => Effect.Effect<Option.Option<string>>
   /** Writes a text file into a made track's folder whole: written aside, then renamed in. */
   readonly writeText: (videoId: string, name: string, text: string) => Effect.Effect<void, string>
-  /** Makes the track in the song's `.part` folder its track. */
+  /** Makes the track in the song's part folder its track. */
   readonly keep: (videoId: string, madeAt: number, device: string) => Effect.Effect<void, string>
-  /** Deletes the song's `.part` folder. */
+  /** Deletes the song's part folder. */
   readonly dropPart: (videoId: string) => Effect.Effect<void>
-  /** Deletes every `.part` folder: only a run that ended mid-track leaves one. */
+  /** Deletes the part folders a server process that is gone left behind (see `temp.ts`). */
   readonly dropStrays: Effect.Effect<void>
   /** Trims the cache under its cap, keeping `protectedIds`; answers the songs it dropped. */
   readonly evict: (protectedIds: ReadonlySet<string>) => Effect.Effect<ReadonlyArray<string>>
@@ -109,10 +111,11 @@ export const makeKaraokeCache = (
   fs: FileSystem.FileSystem,
   path: Path.Path,
   directory: string,
-  maxBytes: number
+  maxBytes: number,
+  owner: TempOwner = thisProcess
 ): KaraokeCache => {
   const folder = (videoId: string) => path.join(directory, videoId)
-  const partFolder = (videoId: string) => path.join(directory, `${videoId}${PART_SUFFIX}`)
+  const partFolder = (videoId: string) => tempPath(folder(videoId), owner)
   const trackFile = (videoId: string) => path.join(folder(videoId), TRACK_FILE)
 
   const isReady = (videoId: string) =>
@@ -142,7 +145,7 @@ export const makeKaraokeCache = (
   const writeText = (videoId: string, name: string, text: string) =>
     Effect.gen(function* () {
       const target = path.join(folder(videoId), name)
-      const aside = `${target}${PART_SUFFIX}`
+      const aside = tempPath(target, owner)
       yield* fs.writeFileString(aside, text)
       yield* fs.rename(aside, target)
     }).pipe(Effect.mapError((error) => error.message))
@@ -161,18 +164,11 @@ export const makeKaraokeCache = (
       return Arr.reduce(sizes, 0, (sum, size) => sum + size)
     })
 
-  const dropStrays = Effect.gen(function* () {
-    const names = yield* fs.readDirectory(directory)
-    yield* Effect.forEach(
-      Arr.filter(names, (name) => name.endsWith(PART_SUFFIX)),
-      (name) => Effect.ignore(fs.remove(path.join(directory, name), { recursive: true })),
-      { discard: true }
-    )
-  }).pipe(Effect.ignore)
+  const dropStrays = dropStrayTemps(fs, path, directory)
 
   const evict = (protectedIds: ReadonlySet<string>) =>
     Effect.gen(function* () {
-      const names = Arr.filter(yield* fs.readDirectory(directory), (name) => !name.endsWith(PART_SUFFIX))
+      const names = Arr.filter(yield* fs.readDirectory(directory), (name) => !isTemp(name))
       const tracks = yield* Effect.forEach(names, (videoId) =>
         Effect.gen(function* () {
           const info = yield* fs.stat(trackFile(videoId))

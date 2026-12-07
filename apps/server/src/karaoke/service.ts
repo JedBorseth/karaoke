@@ -41,7 +41,7 @@ import {
   parseGpus,
   pickDevice
 } from "./device.ts"
-import { KaraokeJobs } from "./jobs.ts"
+import { KaraokeJobs, KILL_GRACE } from "./jobs.ts"
 import { ALIGN_MODEL, checkAlignModel, checkModel, KARAOKE_MODEL } from "./model.ts"
 import { RunnerArgsJson } from "./runnerArgs.ts"
 import {
@@ -193,7 +193,7 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
 
     yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.orDie)
     const cache = makeKaraokeCache(fs, path, directory, maxBytes)
-    // No run is going yet, so every `.part` folder is a leftover.
+    // Tracks a server that is gone left half made (a server still stopping finishes with its own).
     yield* cache.dropStrays
     const charts = makeChartStore(cache, lyrics.lines, () => Date.now())
 
@@ -351,7 +351,12 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
           maxSeconds: MAX_SECONDS
         })
         const handle = yield* spawner.spawn(
-          ChildProcess.make("nice", ["-n", "19", process.execPath, runner, args], { env: runnerEnv, extendEnv: true })
+          ChildProcess.make("nice", ["-n", "19", process.execPath, runner, args], {
+            env: runnerEnv,
+            extendEnv: true,
+            // Stopped with the server: the runner and its ffmpeg get SIGTERM when the job is interrupted, and SIGKILL if they linger.
+            forceKillAfter: KILL_GRACE
+          })
         )
         const log: Array<string> = []
         let used = deviceLabel(device)
@@ -439,16 +444,22 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         yield* update((s) => ({ ...s, ready: new Set(Arr.filter([...s.ready], (id) => !evicted.includes(id))) }))
       }).pipe(
         Effect.catch((error) =>
-          Effect.andThen(
-            Effect.logWarning("Separating the vocals failed", videoId, error.message),
-            update((s) => ({
+          Effect.gen(function* () {
+            // Another server process (one stopping as this one started) may have made it.
+            if (yield* cache.isReady(videoId)) {
+              yield* Effect.logInfo("The vocals were separated after all", videoId, error.message)
+              yield* update((s) => ({ ...s, ready: new Set([...s.ready, videoId]) }))
+              return
+            }
+            yield* Effect.logWarning("Separating the vocals failed", videoId, error.message)
+            yield* update((s) => ({
               ...s,
               failures: new Map([
                 ...s.failures,
                 [videoId, { kind: "Separation", message: error.message, at: Date.now() }]
               ])
             }))
-          )
+          })
         ),
         Effect.ensuring(
           Effect.andThen(
