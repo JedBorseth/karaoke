@@ -397,6 +397,10 @@ describe("audioTrackFor", () => {
   test("never swaps a live video for the studio track", () => {
     const video = makeSong("v1d30123", "Bohemian Rhapsody (Live Aid 1985)", [queen], { durationSeconds: 400 })
     expect(audioTrackFor(video, [rhapsody])).toEqual(Option.none())
+    const liveRemaster = makeSong("v1d30124", "Bohemian Rhapsody (Live / Remastered)", [queen], {
+      durationSeconds: 400
+    })
+    expect(audioTrackFor(liveRemaster, [rhapsody])).toEqual(Option.none())
   })
 })
 

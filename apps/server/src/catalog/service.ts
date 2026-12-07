@@ -146,6 +146,19 @@ const makeYouTube = Effect.gen(function* () {
     }).pipe(Effect.orElseSucceed(() => Option.none<Song>()))
 
   /**
+   * Starts looking up a music video's audio track, and answers a wait of at
+   * most `wait` for it: the track, or the video when it isn't found in time.
+   * The lookup is not cut short, so the cache keeps what it finds.
+   */
+  const audioTrackWithin = (song: Song, wait: Duration.Input): Effect.Effect<Effect.Effect<Song>> =>
+    Effect.map(Effect.forkDetach(audioTrackOf(song)), (lookup) =>
+      Fiber.join(lookup).pipe(
+        Effect.timeoutOption(wait),
+        Effect.map((maybeFound) => Option.getOrElse(Option.flatten(maybeFound), () => song))
+      )
+    )
+
+  /**
    * Swaps music videos for their official audio track (ATV) when found within
    * `AUDIO_TRACK_WAIT`, avoiding video intros/outros that desync karaoke lyrics.
    */
@@ -155,14 +168,7 @@ const makeYouTube = Effect.gen(function* () {
   ): Effect.Effect<ReadonlyArray<Song>> => {
     if (videoIds.size === 0) return Effect.succeed(songs)
     return Effect.forEach(songs, (song) =>
-      videoIds.has(song.videoId)
-        ? Effect.map(Effect.forkDetach(audioTrackOf(song)), (lookup) =>
-            Fiber.join(lookup).pipe(
-              Effect.timeoutOption(AUDIO_TRACK_WAIT),
-              Effect.map((maybeFound) => Option.getOrElse(Option.flatten(maybeFound), () => song))
-            )
-          )
-        : Effect.succeed(Effect.succeed(song))
+      videoIds.has(song.videoId) ? audioTrackWithin(song, AUDIO_TRACK_WAIT) : Effect.succeed(Effect.succeed(song))
     ).pipe(
       Effect.flatMap((waits) => Effect.all(waits, { concurrency: "unbounded" })),
       Effect.map((resolved) => Arr.dedupeWith(resolved, (left, right) => left.videoId === right.videoId))
@@ -264,12 +270,7 @@ const makeYouTube = Effect.gen(function* () {
 
   const songToSing = Effect.fn("Catalog.songToSing")(function* (id: SongId) {
     const { song, isMusicVideo } = yield* Cache.get(songsById, id)
-    if (!isMusicVideo) return song
-    const maybeTrack = yield* audioTrackOf(song).pipe(
-      Effect.timeoutOption(SONG_TO_SING_WAIT),
-      Effect.map(Option.flatten)
-    )
-    return Option.getOrElse(maybeTrack, () => song)
+    return isMusicVideo ? yield* Effect.flatten(audioTrackWithin(song, SONG_TO_SING_WAIT)) : song
   })
 
   return Catalog.of({ search, suggestions, getById, songToSing })

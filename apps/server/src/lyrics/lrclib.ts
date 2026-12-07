@@ -132,13 +132,33 @@ const titleForms = (title: string, artist: string): ReadonlyArray<string> => {
 const isSameName = (left: string, right: string): boolean =>
   left === right || (Math.min(left.length, right.length) >= 3 && (left.includes(right) || right.includes(left)))
 
-/** A live recording's label: "(Live)", "[Live at Wembley]", " - Live 1986". */
-const LIVE_LABEL = /[([]\s*live\b|\s[-–—]\s+live\b/i
+/** What a title's labels say: its brackets and its " - " tail. */
+const LABEL_TEXT = /[([]([^)\]]*)|\s[-–—]\s+(.*)$/g
+
+/**
+ * Label words for another performance or arrangement of the song, sung to
+ * other timings: "(Live at Wembley)", "(Acoustic)", "(Club Remix)", "- Demo".
+ */
+const PERFORMANCE_WORD = /\b(live|remix|acoustic|unplugged|demo|slowed|sped)\b/gi
+
+/**
+ * The performance a title's labels name, as sorted lowercase words: "" for
+ * the studio recording ("Live and Let Die" too: its name is not a label).
+ */
+export const performanceOf = (title: string): string =>
+  pipe(
+    Arr.fromIterable(title.matchAll(LABEL_TEXT)),
+    Arr.flatMap((label) => Arr.fromIterable(`${label[1] ?? ""} ${label[2] ?? ""}`.matchAll(PERFORMANCE_WORD))),
+    Arr.map(([word]) => word.toLowerCase()),
+    Arr.dedupe,
+    Arr.sort(Order.String),
+    Arr.join(" ")
+  )
 
 /**
  * Whether a record is the song asked for: the same title, by one of the
- * same artists, and live only when the song is (a live take is timed to
- * another performance).
+ * same artists, and the same performance: a live take or a remix is timed
+ * to other singing than the studio recording, either way round.
  */
 const isSameSong = (record: LrclibRecord, query: LyricsQuery): boolean => {
   const titles = titleForms(query.title, query.artist)
@@ -151,7 +171,7 @@ const isSameSong = (record: LrclibRecord, query: LyricsQuery): boolean => {
   return (
     Arr.some(titles, (title) => Arr.contains(recordTitles, title)) &&
     Arr.some(names, (name) => Arr.some(recordNames, (other) => isSameName(name, other))) &&
-    (LIVE_LABEL.test(query.title) || !LIVE_LABEL.test(record.trackName))
+    performanceOf(query.title) === performanceOf(record.trackName)
   )
 }
 

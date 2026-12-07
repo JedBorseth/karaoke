@@ -557,8 +557,13 @@ export const audioTrackQuery = (video: MusicVideo): string => {
 /** A remaster label: "(Digital Remaster)", "[2011 Remaster]", " - Remastered 2009". */
 const REMASTER_LABEL = /\s*[([][^)\]]*\bremaster(ed)?\b[^)\]]*[)\]]|\s+[-–—]\s+[^-–—]*\bremaster(ed)?\b.*$/gi
 
-/** A title without its remaster label: a remaster is the same recording, sung the same. */
-const withoutRemaster = (title: string): string => title.replace(REMASTER_LABEL, "")
+/**
+ * A title without its remaster label: a remaster is the same recording,
+ * sung the same. A live remaster ("(Live / Remastered)") keeps its label: it
+ * is another performance.
+ */
+const withoutRemaster = (title: string): string =>
+  title.replace(REMASTER_LABEL, (label) => (/\blive\b/i.test(label) ? label : ""))
 
 /**
  * The audio track of a song that YouTube Music found as its music video: the

@@ -22,6 +22,7 @@ import {
   Lrclib,
   LrclibError,
   MATCHER_VERSION,
+  performanceOf,
   plainTitle,
   queryOf,
   USER_AGENT
@@ -277,6 +278,27 @@ describe("matching", () => {
       ),
       Option.some([line(1, "Album take")])
     )
+  })
+
+  it("reads the performance off a title's labels, not its name", () => {
+    assert.strictEqual(performanceOf("Song"), "")
+    assert.strictEqual(performanceOf("Bohemian Rhapsody (Remastered 2011)"), "")
+    assert.strictEqual(performanceOf("Live and Let Die"), "")
+    assert.strictEqual(performanceOf("Somebody To Love (Live)"), "live")
+    assert.strictEqual(performanceOf("Don't Stop Me Now - Live at Wembley '86"), "live")
+    assert.strictEqual(performanceOf("Song (Club Remix) [Live]"), "live remix")
+  })
+
+  it("a live take or a remix is never timed to the studio recording, nor the other way round", () => {
+    const titled = (trackName: string, syncedLyrics: string) => ({ ...record(200, syncedLyrics), trackName })
+    const studio = titled("Song", "[00:01.00] Studio")
+    const live = titled("Song - Live at Wembley", "[00:01.00] Live")
+    const remix = titled("Song (Club Remix)", "[00:01.00] Remix")
+    const asked = (title: string) => ({ ...query, title })
+    assert.deepStrictEqual(bestMatch([live, remix], query), Option.none())
+    assert.deepStrictEqual(bestMatch([studio, remix], asked("Song (Live)")), Option.none())
+    assert.deepStrictEqual(bestMatch([studio, live], asked("Song (Club Remix)")), Option.none())
+    assert.deepStrictEqual(bestMatch([studio, live], asked("Song (Live)")), Option.some([line(1, "Live")]))
   })
 
   it("asks for the catalog's title, then the plain title, then searches, each once", () => {
