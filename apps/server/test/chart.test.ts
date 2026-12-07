@@ -202,6 +202,15 @@ describe("timing the words", () => {
     assert.closeTo(words[1]?.endSeconds ?? 0, 5.6, 1e-9)
   })
 
+  it("spreads a line over its time when the singing found is too little for its syllables", () => {
+    // Ten words, and only a tenth of a second of notes: a faint echo, not the line.
+    const texts = "how can I get through how can I get through".split(" ")
+    const words = timeWords(texts, 10, 13, [note(10.2, 10.3, 60)])
+    for (let i = 1; i < words.length; i++) {
+      assert.closeTo((words[i]?.startSeconds ?? 0) - (words[i - 1]?.startSeconds ?? 0), 0.3, 1e-9)
+    }
+  })
+
   it("keeps word times LRCLIB gives, and skips breaks", () => {
     const lines = linesOf(
       [

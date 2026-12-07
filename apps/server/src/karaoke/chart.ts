@@ -63,6 +63,10 @@ const REST_SECONDS = 0.3
 const MIN_WORD_SECONDS = 0.08
 /** A line with no singing found gets this long a syllable. */
 const UNSUNG_SYLLABLE_SECONDS = 0.3
+/** Singing shorter than this a syllable is too little to time a line by: it's spread over the line instead. */
+const MIN_SUNG_SYLLABLE_SECONDS = 0.12
+/** A word the alignment didn't hear gets at most this long a syllable. */
+const UNHEARD_SYLLABLE_SECONDS = 0.35
 /** The last line runs at most this long. */
 const LAST_LINE_SECONDS = 12
 /** The range of a song with no notes found: an octave either side of middle C. */
@@ -326,7 +330,8 @@ export const timeWords = (
   const total = syllables.reduce((sum, count) => sum + count, 0)
   let starts: Array<number>
   let lineEnd: number
-  if (spans.length === 0) {
+  const sungSeconds = spans.reduce((sum, span) => sum + span.end - span.start, 0)
+  if (spans.length === 0 || sungSeconds < total * MIN_SUNG_SYLLABLE_SECONDS) {
     const each = Math.min(UNSUNG_SYLLABLE_SECONDS, (end - start) / total)
     let at = start
     starts = syllables.map((count) => {
@@ -336,7 +341,7 @@ export const timeWords = (
     })
     lineEnd = at
   } else {
-    const sung = spans.reduce((sum, span) => sum + span.end - span.start, 0)
+    const sung = sungSeconds
     const onsets = spans.map((span) => span.start)
     let before = 0
     starts = syllables.map((count) => {
@@ -359,7 +364,7 @@ export const timeWords = (
     const wordStart = starts[i] ?? start
     const next = starts[i + 1] ?? lineEnd
     // A word ends with the singing it starts, not across a rest after it.
-    const sungTo = spans.length === 0 ? next : singingFrom(spans, wordStart, next)
+    const sungTo = sungSeconds < total * MIN_SUNG_SYLLABLE_SECONDS ? next : singingFrom(spans, wordStart, next)
     return {
       startSeconds: wordStart,
       endSeconds: Math.min(next, Math.max(sungTo, wordStart + MIN_WORD_SECONDS)),
@@ -391,41 +396,69 @@ export const lineNotes = (
 }
 
 /**
- * A line's words where the alignment found them (`align.ts`). A word with
- * no letters to hear ("12:30") starts where the word before it was last
- * heard. Each word is held while its singing goes on, up to the next word
- * or `until`.
+ * A line's words where the alignment found them (`align.ts`). A run of
+ * words it didn't hear (passed-over backing vocals in parentheses, or a
+ * word with no letters, "12:30") is spread by syllables over the time
+ * between the words around it, at most `UNHEARD_SYLLABLE_SECONDS` a
+ * syllable; before the first word heard, it leads into it, not before
+ * `notBefore`. Each word is held while its singing goes on, up to the next
+ * word or `until`.
  */
 export const alignedWords = (
   texts: ReadonlyArray<string>,
   aligned: AlignedLine,
   until: number,
-  notes: ReadonlyArray<ChartNote>
+  notes: ReadonlyArray<ChartNote>,
+  notBefore = Number.NEGATIVE_INFINITY
 ): Array<ChartWord> => {
-  const lineStart = aligned.words.find((word) => word !== undefined)?.startSeconds ?? 0
+  const firstHeard = aligned.words.find((word) => word !== undefined)?.startSeconds ?? 0
   const starts: Array<number> = []
   const heardTo: Array<number> = []
-  texts.forEach((_, i) => {
+  let i = 0
+  while (i < texts.length) {
     const word = aligned.words[i]
-    const before = starts[i - 1]
-    const earliest = before === undefined ? lineStart : before + MIN_WORD_SECONDS
-    if (word === undefined) {
-      const start = Math.max(earliest, heardTo[i - 1] ?? lineStart)
-      starts.push(start)
-      heardTo.push(start + MIN_WORD_SECONDS)
-    } else {
-      starts.push(Math.max(earliest, word.startSeconds))
+    if (word !== undefined) {
+      const before = starts[i - 1]
+      starts.push(Math.max(before === undefined ? word.startSeconds : before + MIN_WORD_SECONDS, word.startSeconds))
       heardTo.push(word.endSeconds)
+      i++
+      continue
     }
-  })
+    // A run of words not heard, i to j - 1.
+    let j = i
+    while (j < texts.length && aligned.words[j] === undefined) j++
+    const syllables = texts.slice(i, j).map(syllablesOf)
+    const total = syllables.reduce((sum, count) => sum + count, 0)
+    const after = aligned.words[j]?.startSeconds ?? until
+    let from: number
+    let to: number
+    if (i === 0) {
+      to = firstHeard
+      from = Math.max(notBefore, to - total * UNHEARD_SYLLABLE_SECONDS * 0.6)
+    } else {
+      from = Math.max(heardTo[i - 1] ?? 0, (starts[i - 1] ?? 0) + MIN_WORD_SECONDS)
+      to = Math.min(after, from + total * UNHEARD_SYLLABLE_SECONDS)
+    }
+    const each = Math.max(0, to - from) / total
+    let at = from
+    syllables.forEach((count) => {
+      const before = starts.at(-1)
+      const start = before === undefined ? at : Math.max(at, before + MIN_WORD_SECONDS)
+      starts.push(start)
+      at += count * each
+      heardTo.push(Math.max(start + MIN_WORD_SECONDS, at))
+    })
+    i = j
+  }
+  const lineStart = starts[0] ?? firstHeard
   const limit = Math.max(until, ...heardTo)
   const spans: Array<Span> = notes
     .filter((note) => note.endSeconds > lineStart && note.startSeconds < limit)
     .map((note) => ({ start: Math.max(lineStart, note.startSeconds), end: Math.min(limit, note.endSeconds) }))
-  return texts.map((text, i) => {
-    const startSeconds = starts[i] ?? lineStart
-    const next = starts[i + 1] ?? limit
-    const heard = Math.max(heardTo[i] ?? startSeconds, startSeconds + MIN_WORD_SECONDS)
+  return texts.map((text, w) => {
+    const startSeconds = starts[w] ?? lineStart
+    const next = starts[w + 1] ?? limit
+    const heard = Math.max(heardTo[w] ?? startSeconds, startSeconds + MIN_WORD_SECONDS)
     return {
       startSeconds,
       endSeconds: Math.min(next, Math.max(singingFrom(spans, startSeconds, next), heard)),
@@ -463,7 +496,7 @@ export const linesOf = (
       .filter((word) => word.text.trim() !== "")
       .map((word) => ({ text: word.text, startSeconds: word.startSeconds + offset }))
     if (found !== undefined) {
-      words = alignedWords(wordsOf(line.text), found, end, notes)
+      words = alignedWords(wordsOf(line.text), found, end, notes, lines.at(-1)?.endSeconds)
     } else if (timed.length > 0) {
       const lastSung = notes.filter((note) => note.startSeconds < end && note.endSeconds > start).at(-1)?.endSeconds
       const lineEnd = Math.min(end, Math.max(lastSung ?? 0, (timed.at(-1)?.startSeconds ?? 0) + 0.5))
@@ -517,7 +550,14 @@ export const chartOf = (
             lyricLines,
             notes,
             durationSeconds,
-            letters === null ? undefined : alignLyrics(letters, lyricLines, durationSeconds)
+            letters === null
+              ? undefined
+              : alignLyrics(
+                  letters,
+                  lyricLines,
+                  durationSeconds,
+                  notes.map((note) => note.startSeconds)
+                )
           )
   }
 }

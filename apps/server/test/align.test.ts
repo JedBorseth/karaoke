@@ -5,7 +5,7 @@ import { NodeServices } from "@effect/platform-node"
 import { assert, describe, it } from "@effect/vitest"
 import type { ChartNote, LyricLine } from "@karaoke/api"
 import { Effect, FileSystem, Option, Path } from "effect"
-import { alignLyrics, alignWords, MIN_LINE_CONFIDENCE, tokensOf } from "../src/karaoke/align.ts"
+import { alignLyrics, alignWords, MIN_LINE_CONFIDENCE, numberWords, spokenOf, tokensOf } from "../src/karaoke/align.ts"
 import { makeKaraokeCache } from "../src/karaoke/cache.ts"
 import { chartOf, linesOf } from "../src/karaoke/chart.ts"
 import { makeChartStore, PITCH_FILE } from "../src/karaoke/charts.ts"
@@ -102,8 +102,24 @@ describe("lining up the lyrics", () => {
   it("spells words in the model's letters, accents and curly apostrophes too", () => {
     assert.deepStrictEqual(tokensOf("Don’t"), [...tokensOf("DON'T")])
     assert.deepStrictEqual(tokensOf("café"), tokensOf("cafe"))
-    assert.deepStrictEqual(tokensOf("12:30"), [])
+    assert.deepStrictEqual(tokensOf("♪"), [])
     assert.deepStrictEqual(tokensOf("(oh)"), tokensOf("oh"))
+  })
+
+  it("spells words as they're sung: abbreviations and numbers said out, edge apostrophes dropped", () => {
+    assert.strictEqual(spokenOf("Mr."), "mister")
+    assert.strictEqual(spokenOf("&"), "and")
+    assert.strictEqual(spokenOf("12:30"), "twelve thirty")
+    assert.strictEqual(spokenOf("1999"), "nineteen ninety nine")
+    assert.strictEqual(spokenOf("2005"), "two thousand five")
+    assert.strictEqual(spokenOf("'Cause"), "Cause")
+    assert.strictEqual(spokenOf("comin',"), "comin,")
+    assert.strictEqual(spokenOf("don't"), "don't")
+    assert.strictEqual(numberWords(45), "forty five")
+    assert.strictEqual(numberWords(1905), "nineteen oh five")
+    // The words of a number are one word, a gap between them.
+    assert.deepStrictEqual(tokensOf("12"), [...tokensOf("twelve")])
+    assert.deepStrictEqual(tokensOf("21"), [...tokensOf("twenty"), WORD_GAP, ...tokensOf("one")])
   })
 
   it("finds each word where it's sung, whatever is heard around it", () => {
@@ -122,7 +138,7 @@ describe("lining up the lyrics", () => {
 
   it("gives a word with no letters no time, and a window too short none at all", () => {
     const letters = hear(4, [[1, "at"]])
-    const line = alignWords(letters, ["at", "12:30"], 0.5, 3)
+    const line = alignWords(letters, ["at", "♪"], 0.5, 3)
     assert.isDefined(line?.words[0])
     assert.isUndefined(line?.words[1])
     assert.isUndefined(alignWords(letters, ["♪"], 0, 3))
@@ -147,6 +163,35 @@ describe("lining up the lyrics", () => {
     assert.closeTo(aligned.offsetSeconds, 0.8, 0.021)
     assert.isUndefined(aligned.lines[2])
     assert.closeTo(aligned.lines[3]?.words[0]?.startSeconds ?? 0, 10.8, 0.021)
+  })
+
+  it("keeps repeated lines to their own singing, in order", () => {
+    // The second line sings what the first does: looked for alone, it could take the first's.
+    const lines = [lyric(1, "how can I get through"), lyric(3, "how can I get through"), lyric(5.5, "to the moon")]
+    const letters = hear(9, [
+      [1.3, "how can I get through"],
+      [3.6, "how can I get through"],
+      [5.8, "to the moon"]
+    ])
+    const aligned = alignLyrics(letters, lines, 9)
+    assert.closeTo(aligned.lines[0]?.words[0]?.startSeconds ?? 0, 1.3, 0.021)
+    assert.closeTo(aligned.lines[1]?.words[0]?.startSeconds ?? 0, 3.6, 0.021)
+    assert.closeTo(aligned.lines[2]?.words[0]?.startSeconds ?? 0, 5.8, 0.021)
+  })
+
+  it("passes over words in parentheses that aren't sung, and finds the rest", () => {
+    const lines = [lyric(1, "early afternoon (I wanna go to the moon)"), lyric(4, "take you to the moon")]
+    const letters = hear(8, [
+      [1.2, "early afternoon"],
+      [4.2, "take you to the moon"]
+    ])
+    const aligned = alignLyrics(letters, lines, 8)
+    const first = aligned.lines[0]
+    assert.closeTo(first?.words[0]?.startSeconds ?? 0, 1.2, 0.021)
+    assert.isDefined(first?.words[1])
+    // "(I wanna go to the moon)" isn't heard: passed over, not crushed in somewhere.
+    assert.isTrue(first?.words.slice(2).every((word) => word === undefined))
+    assert.closeTo(aligned.lines[1]?.words[0]?.startSeconds ?? 0, 4.2, 0.021)
   })
 
   it("leaves out a line it isn't sure of, or one found out of order", () => {
@@ -214,6 +259,22 @@ describe("the chart's words, lined up", () => {
     const words = linesOf(lines, [], 14, alignLyrics(letters, lines, 14))[3]?.words
     assert.closeTo(words?.[0]?.startSeconds ?? 0, 10.5, 0.021)
     assert.closeTo(words?.[1]?.startSeconds ?? 0, 11.1, 0.021)
+  })
+
+  it("spreads words passed over after the words heard, not crushed together", () => {
+    const lines = [lyric(1, "early afternoon (I wanna go)"), lyric(6, "take you")]
+    const letters = hear(9, [
+      [1.2, "early afternoon"],
+      [6.2, "take you"]
+    ])
+    const words = linesOf(lines, [], 9, alignLyrics(letters, lines, 9))[0]?.words ?? []
+    assert.deepStrictEqual(
+      words.map((word) => word.text),
+      ["early", "afternoon", "(I", "wanna", "go)"]
+    )
+    const unheard = words.slice(2)
+    for (const word of unheard) assert.isAtLeast(word.endSeconds - word.startSeconds, 0.2)
+    assert.isBelow(unheard.at(-1)?.endSeconds ?? 0, 6.2)
   })
 
   it("charts without letters as before", () => {
