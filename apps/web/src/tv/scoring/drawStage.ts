@@ -2,28 +2,27 @@ import type { MicId } from "../../audio/MicSettings.ts"
 import type { SongPosition } from "../audio/AudioEngine.ts"
 import { medianOf, nextScale, renderSize } from "../visuals/scenes.ts"
 import { FlatStage } from "./flatStage.ts"
+import { Combo, fitCamera } from "./highwayGeometry.ts"
+import { HighwayScene, type StagePulse } from "./highwayScene.ts"
 import { easeTowards } from "./stageGeometry.ts"
 import { formatScore, ratingColors } from "./stageStyle.ts"
 import type { TakeScoring } from "./takeScoring.ts"
-import { Combo, fitCamera } from "./trackGeometry.ts"
-import { type TrackPulse, TrackScene } from "./trackScene.ts"
 
 /*
  * The singing stage's frame loop, run from requestAnimationFrame outside
  * the view (like the lyrics wipe). Each frame it draws the take on stage
- * at the song's second, in 3D (`trackScene.ts`), or flat (`flatStage.ts`)
+ * at the song's second, on the 3D highway (`highwayScene.ts`), or flat (`flatStage.ts`)
  * on a TV without WebGL or once it has lost it, and writes the HUD: each
  * mic's running score counting up in `[data-mic] [data-score]`, its latest
  * line rating in `[data-rating]` (popping in, in its color as `--rating`), and its run of notes hit in a row in
  * `[data-combo]` (with `data-hot` on the row from `HOT_COMBO` up).
  *
  * The view gives it:
- * - `canvas[data-track]`: the 3D track's canvas, over the whole screen;
- * - `[data-aim]`: where on the screen the lanes go at the sing gate;
+ * - `canvas[data-track]`: the 3D highway's canvas, over the whole screen;
+ * - `[data-aim]`: where on the screen the lanes go at the sing line;
  * - `canvas[data-flat]`: the flat stage's canvas, inside the aim.
- * Drawing flat, it marks `node` `data-stage="flat"` for the HUD to make room.
  *
- * Like the visuals, the track is drawn at most at 1920 × 1080, and smaller
+ * Like the visuals, the highway is drawn at most at 1920 × 1080, and smaller
  * (down to `MIN_TRACK_SCALE`) while frames come slower than about 50 a
  * second (`nextScale`).
  */
@@ -31,7 +30,7 @@ import { type TrackPulse, TrackScene } from "./trackScene.ts"
 /** A run of this many notes in a row sets the row on fire. */
 export const HOT_COMBO = 10
 /**
- * The smallest share of its full size the track draws at when frames come
+ * The smallest share of its full size the highway draws at when frames come
  * slow: smaller, its words and edges would blur (the visuals go lower).
  */
 const MIN_TRACK_SCALE = 0.6
@@ -66,7 +65,7 @@ const findRows = (node: HTMLElement): ReadonlyArray<Row> =>
 export const comboText = (combo: number): string => (combo >= 2 ? `${combo} combo` : "")
 
 type Drawer =
-  | { readonly _tag: "Track"; readonly scene: TrackScene }
+  | { readonly _tag: "Track"; readonly scene: HighwayScene }
   | { readonly _tag: "Flat"; readonly stage: FlatStage }
   | { readonly _tag: "None" }
 
@@ -79,7 +78,7 @@ export const drawStage = (
   node: HTMLElement,
   takeNow: () => TakeScoring | undefined,
   positionAt: (performanceNow: number) => SongPosition | undefined,
-  pulseAt: (performanceNow: number) => TrackPulse | null = () => null
+  pulseAt: (performanceNow: number) => StagePulse | null = () => null
 ) => {
   let trackId: string | null = null
   let frame = 0
@@ -100,23 +99,22 @@ export const drawStage = (
     element.textContent = text
   }
 
-  /** The 3D track when the browser can draw it (and hasn't lost it), else the flat stage. */
+  /** The 3D highway when the browser can draw it (and hasn't lost it), else the flat stage. */
   const pickDrawer = (tryTrack: boolean): Drawer => {
     const track = node.querySelector<HTMLCanvasElement>("canvas[data-track]")
     if (track !== null && tryTrack) {
-      const scene = TrackScene.create(track)
+      const scene = HighwayScene.create(track)
       if (scene !== null) return { _tag: "Track", scene }
     }
     const flat = node.querySelector<HTMLCanvasElement>("canvas[data-flat]")
     if (flat === null) return { _tag: "None" }
     track?.setAttribute("data-off", "")
     flat.setAttribute("data-on", "")
-    node.setAttribute("data-stage", "flat")
     return { _tag: "Flat", stage: new FlatStage(flat) }
   }
 
   /** Points the camera so the lanes fill the aim, when the screen or the layout has moved. */
-  const aim = (scene: TrackScene, performanceNow: number) => {
+  const aim = (scene: HighwayScene, performanceNow: number) => {
     if (performanceNow - aimedAt < AIM_EVERY_MS) return
     aimedAt = performanceNow
     const box = node.querySelector<HTMLElement>("[data-aim]")?.getBoundingClientRect()

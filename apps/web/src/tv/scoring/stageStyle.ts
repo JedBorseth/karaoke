@@ -1,6 +1,6 @@
 import type { MicId } from "../../audio/MicSettings.ts"
 
-/** Each mic's color, on its saber (or comet), its trail and its score. */
+/** Each mic's color, on its comet, its trail and its score. */
 export const micColors: Readonly<Record<MicId, string>> = { mic1: "#38bdf8", mic2: "#ff4fa3" }
 
 /** Each line rating's color, as it pops in on the HUD (and off the flat stage's gate). */

@@ -5,8 +5,8 @@ import type { Frame } from "./choreography.ts"
 const FRESH_MS = 250
 
 /**
- * The song's beat as the visuals last drew it, for the singing track to
- * pulse with: the visuals publish each frame of their show, and the track
+ * The song's beat as the visuals last drew it, for the singing stage to
+ * pulse with: the visuals publish each frame of their show, and the stage
  * reads the latest. Synchronous, for frame loops. Without the visuals
  * (turned off, or no show), there is nothing to read.
  */
