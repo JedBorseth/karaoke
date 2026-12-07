@@ -10,9 +10,8 @@ data="$(mktemp -d)"
 # Offline smoke run: in-memory catalog and no yt-dlp. The server must still
 # start, catalog routes answer from seed data, and audio requests fail with
 # a clear 502 instead of crashing the server.
-KARAOKE_CATALOG=memory PORT="$port" KARAOKE_DATA_DIR="$data" YTDLP_PATH=/nonexistent/yt-dlp node apps/server/src/main.ts >"$log" 2>&1 &
-pid=$!
-trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$data"' EXIT
+pid=""
+trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; rm -rf "$data" "$log"' EXIT
 
 fail() {
   echo "::error::$1"
@@ -21,12 +20,26 @@ fail() {
   exit 1
 }
 
-# Wait up to 30s for the server to listen.
-for _ in $(seq 1 60); do
-  curl -fs -o /dev/null "$base/health" && break
-  kill -0 "$pid" 2>/dev/null || fail "server exited during startup"
-  sleep 0.5
-done
+# Starts the server with any extra environment given, and waits up to 30s
+# for it to listen.
+start() {
+  env "$@" KARAOKE_CATALOG=memory PORT="$port" KARAOKE_DATA_DIR="$data" YTDLP_PATH=/nonexistent/yt-dlp \
+    node apps/server/src/main.ts >"$log" 2>&1 &
+  pid=$!
+  for _ in $(seq 1 60); do
+    curl -fs -o /dev/null "$base/health" && return
+    kill -0 "$pid" 2>/dev/null || fail "server exited during startup"
+    sleep 0.5
+  done
+  fail "server did not start listening"
+}
+
+stop() {
+  kill "$pid" 2>/dev/null || true
+  wait "$pid" 2>/dev/null || true
+}
+
+start
 
 expect() {
   local method="$1" path="$2" want="$3"
@@ -83,4 +96,54 @@ if [[ -f apps/web/dist/index.html ]]; then
   expect GET /songs 200
 else
   echo "skip web app pages (apps/web/dist not built)"
+fi
+
+stop
+
+# Again with a party code, as when the app is opened to the internet with
+# Tailscale Funnel. Requests with X-Forwarded-* headers stand for ones the
+# proxy passes on; plain ones come from this box itself, which needs no code.
+echo "--- with KARAOKE_PARTY_CODE"
+start KARAOKE_PARTY_CODE=smoke-42
+funnel=(-H 'x-forwarded-for: 203.0.113.9' -H 'x-forwarded-host: party.example.ts.net' -H 'x-forwarded-proto: https')
+
+proxied() {
+  local method="$1" path="$2" want="$3"
+  shift 3
+  local got
+  got="$(curl -s -o /dev/null -w '%{http_code}' -X "$method" "${funnel[@]}" "$@" "$base$path")"
+  [[ "$got" == "$want" ]] || fail "proxied $method $path returned $got, expected $want"
+  echo "ok  proxied $method $path -> $got"
+}
+
+expect GET /queue 200
+expect GET /party 200
+proxied GET /health 204
+proxied GET /queue 401
+proxied GET /queue/events 401 -H 'accept: text/event-stream'
+proxied GET /audio/dQw4w9WgXcQ 401
+proxied GET /songs 401
+proxied GET '/join?code=wrong' 401
+proxied GET '/join?code=SMOKE%2042' 303
+# The session cookie is Secure (the proxy says HTTPS), so it is sent by hand here.
+cookie="$(curl -s -D - -o /dev/null "${funnel[@]}" "$base/join?code=smoke-42" | tr -d '\r' |
+  sed -n 's/^set-cookie: \(karaoke_party=[^;]*\).*/\1/ip')"
+[[ -n "$cookie" ]] || fail "GET /join set no session cookie"
+proxied GET /queue 200 -H "cookie: $cookie"
+proxied GET /party 200 -H "cookie: $cookie"
+party="$(curl -s "${funnel[@]}" -H "cookie: $cookie" "$base/party")"
+[[ "$party" == '{"code":"SMOKE42","joinUrl":"https://party.example.ts.net/join?code=SMOKE42"}' ]] ||
+  fail "GET /party returned $party"
+echo "ok  GET /party -> $party"
+events="$(curl -s -N --max-time 2 "${funnel[@]}" -H "cookie: $cookie" -H 'accept: text/event-stream' "$base/queue/events" || true)"
+grep -q '^data: {"entries":\[\]' <<<"$events" || fail "GET /queue/events with the cookie sent no queue event: $events"
+echo "ok  proxied GET /queue/events with the cookie -> initial queue event"
+
+if [[ -f apps/web/dist/index.html ]]; then
+  body="$(curl -s "${funnel[@]}" -H 'accept: text/html' "$base/tv")"
+  grep -q 'Enter party code' <<<"$body" || fail "GET /tv without the cookie did not show the code form"
+  echo "ok  proxied GET /tv -> code form"
+  body="$(curl -fs "${funnel[@]}" -H "cookie: $cookie" -H 'accept: text/html' "$base/tv")" || fail "GET /tv with the cookie failed"
+  grep -q '<div id="app">' <<<"$body" || fail "GET /tv with the cookie did not return the web app"
+  echo "ok  proxied GET /tv with the cookie -> web app"
 fi

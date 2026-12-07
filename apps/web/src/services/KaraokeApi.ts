@@ -10,6 +10,7 @@ import {
   type LyricsNotFound,
   type NothingOnStage,
   type NotSinging,
+  type Party,
   type PlayerReport,
   type QueueEntry,
   type QueueEntryId,
@@ -21,7 +22,8 @@ import {
   type SongId,
   type SongNotFound,
   type TakeNotFinished,
-  type TakeScores
+  type TakeScores,
+  type TooManySongs
 } from "@karaoke/api"
 import { Clock, Context, Data, Effect, Layer, Schedule, Stream } from "effect"
 import { HttpApiClient } from "effect/http-api"
@@ -45,7 +47,7 @@ export class KaraokeApi extends Context.Service<
     readonly searchSongs: (search: string) => Effect.Effect<ReadonlyArray<Song>, ApiUnavailable>
     readonly enqueue: (
       input: Enqueue
-    ) => Effect.Effect<QueueEntry, SongNotFound | KeyChangeUnavailable | ApiUnavailable>
+    ) => Effect.Effect<QueueEntry, SongNotFound | KeyChangeUnavailable | TooManySongs | ApiUnavailable>
     /** Sing a queued entry's song in another key (semitones from its own). */
     readonly setKey: (
       id: QueueEntryId,
@@ -79,6 +81,8 @@ export class KaraokeApi extends Context.Service<
     readonly recordScores: (scores: TakeScores) => Effect.Effect<RecordedTake, TakeNotFinished | ApiUnavailable>
     /** The high scores on connect and after every take kept. Reconnects on its own. */
     readonly scoreChanges: Stream.Stream<HighScores>
+    /** The party code and join URL, for the TV's QR code. */
+    readonly party: Effect.Effect<Party, ApiUnavailable>
   }
 >()("karaoke/KaraokeApi") {
   /**
@@ -158,7 +162,8 @@ export class KaraokeApi extends Context.Service<
         scoreChanges: Stream.unwrap(client.scores.events()).pipe(
           Stream.retry(Schedule.min([Schedule.exponential("250 millis"), Schedule.spaced("5 seconds")])),
           Stream.orDie
-        )
+        ),
+        party: client.party.get().pipe(Effect.mapError(unavailable))
       })
     })
   )

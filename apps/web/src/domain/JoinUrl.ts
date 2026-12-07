@@ -22,3 +22,19 @@ export const isLoopback = (url: string): boolean => {
     return false
   }
 }
+
+/**
+ * The URL in the TV's QR code: with a party code (`GET /party`), the join
+ * page at the phones' origin with the code filled in, so scanning lets them
+ * straight in; without one, the app itself.
+ */
+export const partyJoinUrl = (base: string, code: string | null): string => {
+  if (code === null) return base
+  try {
+    const url = new URL("/join", base)
+    url.searchParams.set("code", code)
+    return url.href
+  } catch {
+    return base
+  }
+}

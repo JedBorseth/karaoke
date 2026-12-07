@@ -70,7 +70,9 @@ export class EnqueueSong extends Command.Service<EnqueueSong>()("phone/EnqueueSo
                     ? "That song isn't in the catalog anymore."
                     : error._tag === "KeyChangeUnavailable"
                       ? noKeyChange
-                      : "Couldn't reach the karaoke server. Try again."
+                      : error._tag === "TooManySongs"
+                        ? `You have ${error.limit} songs waiting already. Add another once one is sung.`
+                        : "Couldn't reach the karaoke server. Try again."
               })
           })
         )

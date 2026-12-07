@@ -5,6 +5,7 @@ import { Schema } from "effect"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import { KaraokeApi, KeyChangeUnavailable } from "./Karaoke.ts"
 import { LyricsApi } from "./Lyrics.ts"
+import { PartyApi, TooManySongs } from "./Party.ts"
 import { Enqueue, EntryOnStage, QueueEmpty, QueueEntry, QueueEntryId, QueueEntryNotFound, SetKey } from "./Queue.ts"
 import { ScoresApi } from "./Scores.ts"
 import { MoveEntry, NothingOnStage, NotSinging, PlayerReport, QueueState, SessionState } from "./Session.ts"
@@ -32,7 +33,8 @@ export class QueueApi extends HttpApiGroup.make("queue")
     HttpApiEndpoint.post("enqueue", "/", {
       payload: Enqueue,
       success: QueueEntry,
-      error: [SongNotFound, CatalogUnavailable, KeyChangeUnavailable]
+      // TooManySongs: a party guest (see Party.ts) already has songs waiting.
+      error: [SongNotFound, CatalogUnavailable, KeyChangeUnavailable, TooManySongs]
     }),
     HttpApiEndpoint.post("next", "/next", {
       success: QueueEntry,
@@ -106,4 +108,5 @@ export class Api extends HttpApi.make("karaoke-api")
   .add(LyricsApi)
   .add(KaraokeApi)
   .add(ScoresApi)
+  .add(PartyApi)
   .annotateMerge(OpenApi.annotations({ title: "Karaoke API" })) {}

@@ -12,6 +12,7 @@ import { QueueHandlers } from "../src/http.ts"
 import { KeyShifts } from "../src/karaoke/keyService.ts"
 import { KaraokeHandlers } from "../src/karaoke/routes.ts"
 import { KaraokePrep } from "../src/karaoke/service.ts"
+import { Party } from "../src/party/Party.ts"
 import { Queue } from "../src/Queue.ts"
 import { Session } from "../src/session/Session.ts"
 
@@ -57,6 +58,7 @@ const testLayer = (available: boolean) =>
   Layer.mergeAll(QueueHandlers, KaraokeHandlers).pipe(
     Layer.provide(Session.layer),
     Layer.provide(Queue.layerMemory),
+    Layer.provide(Party.layerOff),
     Layer.provide(Catalog.makeMemoryLayer(SEED_SONGS)),
     Layer.provide(KaraokePrep.layerNone),
     Layer.provide(fakeKeys(available)),

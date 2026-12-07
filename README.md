@@ -131,6 +131,8 @@ apps/server/      @karaoke/server: Effect services (Catalog, Queue, Session), HT
                   service that runs it against the queue (Session.ts)
   src/scores/     The score book: every take's score in SQLite, high scores,
                   and the /scores routes
+  src/party/      The party code gate (KARAOKE_PARTY_CODE): session cookies,
+                  /join, GET /party and the guests' limits
   src/karaoke/    Vocal separation: HT-Demucs (ONNX) on the GPU or CPU in a child
                   process (runner.ts), STFT, chunk blending, the track cache,
                   per-song prep status and GET /karaoke/:videoId/*.m4a;
@@ -190,6 +192,9 @@ commit. Bump them together.
 | GET    | `/karaoke/:videoId/vocals.m4a`       | The song's vocals alone, with byte ranges (404 until ready)              |
 | GET    | `/karaoke/:videoId/chart`            | The song's melody notes and word timing (`?keyShift=` −6..6 semitones)   |
 | GET    | `/karaoke/:videoId/keys/:n/*.m4a`    | The instrumental (or original) moved `n` semitones (404 until rendered)  |
+| GET    | `/party`                             | The party code and join URL for the TV's QR code (`code` null when off)  |
+| GET    | `/join`                              | Party code form; `?code=` checks it and sets the session cookie          |
+| POST   | `/join`                              | Check the form's party code (`code`, `next`) and set the session cookie  |
 
 `/audio/:videoId` is a plain router route, not part of the `HttpApi` contract
 (so it isn't in `/openapi.json`): it streams raw bytes and answers 206/416 for
@@ -210,7 +215,8 @@ The song catalog searches YouTube Music and filters out karaoke/backing-track/co
 The server downloads each queued song's audio from YouTube Music with
 [yt-dlp](https://github.com/yt-dlp/yt-dlp), caches it on disk and serves it to
 the TV at `/audio/:videoId`. It is for **private home use**: keep it on your
-home network and don't expose it to the internet.
+home network, and don't expose it to the internet without a party code
+([Hosting a party](#hosting-a-party)).
 
 Without yt-dlp the server still starts; audio requests then answer 502 with
 the reason.
@@ -267,6 +273,7 @@ token server is unauthenticated, so keep it that way.
 | `KARAOKE_THREADS`         | `4`                                     | CPU threads for the model when it runs on the CPU                                                                                                  |
 | `KARAOKE_KEYS_MAX_BYTES`  | 512 MiB                                 | Key change cache size (`<data>/karaoke/keys`); least recently used go first, keys the queue wants never                                            |
 | `LRCLIB_URL`              | `https://lrclib.net`                    | LRCLIB base URL for synced lyrics lookup                                                                                                           |
+| `KARAOKE_PARTY_CODE`      | unset                                   | Party code guests must enter ([Hosting a party](#hosting-a-party)); unset, everyone who reaches the server gets in                                 |
 
 Every song in the queue is downloaded ahead of its turn (two at a time,
 front of the queue first). Prefetching runs yt-dlp at most 400 times a day
@@ -336,6 +343,92 @@ It needs an ffmpeg built with librubberband (Debian's and Ubuntu's are;
 `ffmpeg -filters | grep rubberband`). Without it the server logs a warning,
 asking for another key answers 409 `KeyChangeUnavailable`, and songs play in
 their own key.
+
+## Hosting a party
+
+To let guests who aren't on your tailnet join from their phones, put the
+app on the internet with [Tailscale Funnel](https://tailscale.com/kb/1223/funnel)
+behind a **party code**. Without one, anyone who finds the URL could run
+the queue and the stage and make the server download songs, and `ts.net`
+names show up in certificate-transparency logs, which bots read.
+
+1. Pick a code that's hard to guess (at least 4 characters; 6 or more is
+   better) and start the server with it:
+
+   ```sh
+   KARAOKE_PARTY_CODE=pizza-42 pnpm start
+   ```
+
+   Guests may type it in any case, with or without spaces and dashes.
+
+2. Allow Funnel for the server's device in the tailnet policy file, with a
+   `nodeAttrs` entry that has the `funnel` attribute:
+
+   ```json
+   "nodeAttrs": [{ "target": ["autogroup:member"], "attr": ["funnel"] }]
+   ```
+
+3. Open it to the internet: `sudo tailscale funnel --bg 3000`. The app is
+   now at `https://<host>.ts.net`.
+
+4. Put the TV on `/tv`. A kiosk on the server box itself needs no code; point
+   its QR code at the public address:
+   `http://localhost:3000/tv?join=https://<host>.ts.net/`. A TV anywhere
+   else opens `https://<host>.ts.net/join?code=pizza-42` first, then `/tv`
+   (or `/join?code=pizza-42&next=/tv` in one go).
+
+5. Guests scan the TV's QR code, which carries the code, and are in. The code
+   also shows under the QR code for anyone who types the address.
+
+6. After the party, close it again with `sudo tailscale funnel --https=443 off`,
+   and use a new code next time.
+
+Who gets in while a code is set:
+
+| Who                                                        | How                                                               |
+| ---------------------------------------------------------- | ----------------------------------------------------------------- |
+| This box itself (local development, a kiosk TV on the box) | A loopback connection with no proxy headers                       |
+| Tailnet users, through `tailscale serve`                   | The `Tailscale-User-Login` header Serve adds (not tagged devices) |
+| Guests                                                     | The session cookie `/join` sets after the right code (12 hours)   |
+| Anyone else (Funnel, the LAN)                              | 401: the "Enter party code" page for pages, JSON for the API      |
+
+`/health` and `/join` stay open. Phones whose session runs out go back to the
+code page by themselves.
+
+How it decides, and why it's safe to:
+
+- Serve and Funnel both proxy to `http://127.0.0.1:3000` and always add
+  `X-Forwarded-Host`, plus `X-Forwarded-For` (the client's address) and
+  `X-Forwarded-Proto`, to what they pass on. So a loopback connection only
+  counts as "this box" when it has none of `Forwarded`, `X-Forwarded-*`,
+  `X-Real-IP`, `Via` or `Tailscale-*`; a request from Funnel always has some.
+- Tailscale [documents](https://tailscale.com/kb/1312/serve#identity-headers)
+  that Serve sets `Tailscale-User-Login` only for tailnet traffic, never for
+  Funnel traffic, and removes copies a client sends. The server trusts it only
+  on a proxied loopback connection, since a client on the LAN could send it to
+  the port directly, and never with `Tailscale-Funnel-Request`.
+- Failed joins are counted per client address, which is the last
+  `X-Forwarded-For` entry only on a proxied loopback connection (a direct
+  client can't choose its own), and the code is compared in constant time.
+- The session cookie is `HttpOnly`, `SameSite=Lax`, `Secure` over HTTPS, and
+  signed with a key made from a random per-process secret and the code, so it
+  can't be forged, and changing the code or restarting the server ends every
+  session.
+- Don't put another proxy on the box in front of the server unless it adds
+  `X-Forwarded-For`, or its requests would count as the box's own. The Vite
+  dev server's proxy does add it, so with a code set, `pnpm dev` asks for it
+  too.
+
+Limits: 10 wrong codes a minute per address (and 100 a minute in all); each
+guest may have 3 songs waiting, 40 searches and 10 songs added a minute.
+
+Risks to know about:
+
+- Anyone with the code has what a phone has: they can pause, skip, restart,
+  reorder and remove any song. Share it only at the party.
+- A guest who joins again gets a new session, and with it new limits.
+- Turning Funnel off closes the door, but sessions last 12 hours: change the
+  code (and restart) if it got out.
 
 ## Contributing
 
