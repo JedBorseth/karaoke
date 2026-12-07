@@ -1,16 +1,18 @@
 import { Component, Mount } from "@effect/ui"
 import { QueueEntryId, Take } from "@karaoke/api"
-import { Effect, Stream } from "effect"
+import { Effect, Option, Stream } from "effect"
 import { AudioEngine } from "../audio/AudioEngine.ts"
 import { trackIdOf } from "../StagePlayback.ts"
+import { ShowPulse } from "../show/ShowPulse.ts"
+import { drawStage } from "./drawStage.ts"
 import { LiveScoring } from "./LiveScoring.ts"
-import { drawStage } from "./stageCanvas.ts"
 
 /**
- * Draws the take on stage into the element: its notes streaming past the
- * sing line, each mic's pitch comet and running score (see
- * `stageCanvas.ts`), every frame, from the take `LiveScoring` scores and
- * the `AudioEngine`'s song clock.
+ * Draws the take on stage into the element: its notes coming down the 3D
+ * track at the sing gate, each mic's saber and running score (see
+ * `drawStage.ts`), every frame, from the take `LiveScoring` scores, the
+ * `AudioEngine`'s song clock, and the beat of the visuals' show
+ * (`ShowPulse`) when the TV has one.
  */
 export const DrawScoring = Mount.make(
   "DrawScoring",
@@ -19,8 +21,13 @@ export const DrawScoring = Mount.make(
     Effect.gen(function* () {
       const scoring = yield* LiveScoring
       const engine = yield* AudioEngine
+      const pulse = yield* Effect.serviceOption(ShowPulse)
+      const pulseAt = Option.match(pulse, {
+        onNone: () => () => null,
+        onSome: (show) => (now: number) => show.latest(now)
+      })
       const drawer = yield* Effect.acquireRelease(
-        Effect.sync(() => drawStage(node, scoring.current, engine.positionAt)),
+        Effect.sync(() => drawStage(node, scoring.current, engine.positionAt, pulseAt)),
         (drawer) => Effect.sync(drawer.stop)
       )
       // `changes` starts with the current args.

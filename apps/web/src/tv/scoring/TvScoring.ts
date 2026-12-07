@@ -15,17 +15,18 @@ import {
 } from "@karaoke/api"
 import { Effect, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
+import type { MicId } from "../../audio/MicSettings.ts"
 import { SongChart } from "../../queries/SongChart.ts"
 import { KaraokeApi } from "../../services/KaraokeApi.ts"
 import { DrawScoring } from "./DrawScoring.ts"
 import { LiveScoring, MicCheck } from "./LiveScoring.ts"
-import { formatScore, micColors } from "./stageCanvas.ts"
+import { formatScore } from "./stageStyle.ts"
 
 /*
  * Live scoring on the TV's stage. While a song is counted in and sung, it
- * streams the song's notes past the sing line with each mic's pitch over
- * them as a comet, and each mic's running score (drawn by `DrawScoring`,
- * outside the view; see `stageCanvas.ts`). Once
+ * sends the song's notes down a 3D track at the sing gate, with each mic's
+ * pitch a saber across it, and each mic's running score and combo (drawn
+ * by `DrawScoring`, outside the view; see `drawStage.ts`). Once
  * the song is over (the stage's `Results`), it sends the take's scores to
  * the score book, once, and shows how it went: each mic's score, the
  * singer's best before, and the song's high scores.
@@ -167,44 +168,49 @@ const TvScoringDef = Html.component({
 
 type H = Html.H<TvScoringMessage>
 
+const micLabel = (mic: MicId) => (mic === "mic1" ? "Mic 1" : "Mic 2")
+
 /**
- * The stage: each mic's running score along its top, over the canvas
- * `DrawScoring` streams the song across.
+ * The stage: the 3D track `DrawScoring` streams the song down, on a canvas
+ * over the whole screen behind the page (`canvas[data-track]`), aimed so
+ * the lanes at the sing gate fill this section (`[data-aim]`); each mic's
+ * HUD either side of it, mic 1 left and mic 2 right, like their sabers.
+ * The flat canvas inside the aim is for a TV without WebGL.
  */
 const Lanes = (h: H, take: { readonly entryId: QueueEntryId; readonly take: number }, check: MicCheck | undefined) =>
   h.section
     .attr("aria-label", "Pitch")
-    .class("flex min-h-0 flex-1 flex-col gap-2")
+    .class("relative flex min-h-0 flex-1 flex-col")
     .onMount(DrawScoring({ entryId: take.entryId, take: take.take }))
     .children(
       check?._tag === "Listening" &&
         h.ul
           .attr("aria-label", "Scores")
-          .class("flex shrink-0 justify-end gap-4")
+          .class("stage-hud")
           .children(
             check.mics.map((mic) =>
               h.li
                 .key(mic)
                 .attr("data-mic", mic)
-                .class("flex items-baseline gap-4 rounded-2xl bg-stage/85 px-6 py-1")
+                .class("stage-hud-row")
                 .children(
-                  h.span
-                    .class("text-lg font-bold tracking-[0.2em] uppercase")
-                    .style({ color: micColors[mic] })
-                    .children(mic === "mic1" ? "Mic 1" : "Mic 2"),
-                  h.span.attr("data-score", "").class("text-4xl font-black tabular-nums").children("0"),
-                  h.span.attr("data-rating", "").class("text-2xl font-bold text-spot")
+                  h.span.class("stage-hud-mic").children(micLabel(mic)),
+                  h.span.attr("data-score", "").class("stage-hud-score").children("0"),
+                  h.span.attr("data-combo", "").class("stage-hud-combo"),
+                  h.span.attr("data-rating", "").class("stage-hud-rating")
                 )
             )
           ),
       check?._tag === "NoMic" &&
         h.p
           .attr("role", "status")
-          .class("shrink-0 self-end rounded-2xl bg-stage/85 px-5 py-1 text-2xl text-white/60")
+          .class("absolute top-0 right-0 z-10 rounded-2xl bg-stage/85 px-5 py-1 text-2xl text-white/60")
           .children("No mic connected: singing isn't scored"),
       h.div
-        .class("stage relative min-h-0 flex-1")
-        .children(h.canvas.attr("aria-hidden", "true").class("absolute inset-0 h-full w-full"))
+        .attr("data-aim", "")
+        .class("relative min-h-0 flex-1")
+        .children(h.canvas.attrs({ "data-flat": "", "aria-hidden": "true" }).class("stage-flat")),
+      h.canvas.attrs({ "data-track": "", "aria-hidden": "true" }).class("stage-track")
     )
 
 const BestNote = (h: H, recorded: RecordedTake) => {

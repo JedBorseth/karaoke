@@ -28,6 +28,7 @@ import { FollowSongClock } from "./FollowSongClock.ts"
 import { cueDeps, cueFromDeps, cueOf, StageDirector, trackIdOf } from "./StagePlayback.ts"
 import { LiveScoring } from "./scoring/LiveScoring.ts"
 import { OpenScoringMics, RecordTakeScores, TvScoring } from "./scoring/TvScoring.ts"
+import { ShowPulse } from "./show/ShowPulse.ts"
 import { SongShows } from "./show/SongShows.ts"
 import { TvJoin } from "./TvJoin.ts"
 import { TvMicPanel } from "./TvMicPanel.ts"
@@ -512,7 +513,9 @@ export const TvShell = TvShellNoDeps.pipe(
       SongChart.layer,
       SendPlayerReport.layer,
       OpenScoringMics.layer,
-      RecordTakeScores.layer
+      RecordTakeScores.layer,
+      // The visuals' beat, for the singing track to pulse with.
+      ShowPulse.layer
     ).pipe(
       Layer.provideMerge(SongShows.layer),
       Layer.provide(KaraokeApi.layerHttp),
