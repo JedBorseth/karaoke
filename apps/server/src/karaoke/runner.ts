@@ -5,6 +5,7 @@ import { Cause, Effect, FileSystem, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import * as ort from "onnxruntime-node"
 import { type Device, deviceLabel } from "./device.ts"
+import { ALIGN_SAMPLE_RATE, LABELS, LETTERS_FILE, lettersOf, lettersText } from "./letters.ts"
 import { type RunnerArgs, RunnerArgsJson } from "./runnerArgs.ts"
 import { type RunModel, SAMPLE_RATE, separateVocals } from "./separate.ts"
 import { BINS, makeStft } from "./stft.ts"
@@ -21,9 +22,12 @@ import { pitchTrack, pitchTrackText } from "./track.ts"
  * on the GPU when it is given one (falling back to the CPU if the GPU
  * can't); the instrumental is the song minus the vocals. Both are written
  * to the out dir as AAC (`instrumental.m4a`, `vocals.m4a`), with the
- * vocals' pitch track (`pitch.json`). It reports on stderr, a line each:
- * `device <cpu|cuda:n>` once the model is loaded, and `progress <done>
- * <total>` after each chunk.
+ * vocals' pitch track (`pitch.json`) and, when there is an alignment model,
+ * the letters it hears in them (`letters.json`, for lining up the lyrics).
+ * It reports on stderr, a line each: `device <cpu|cuda:n>` once the model
+ * is loaded, `progress <done> <total>` after each chunk, and `unaligned
+ * <reason>` when the letters couldn't be worked out (the track is still
+ * made, its lyrics timed without them).
  */
 
 const INSTRUMENTAL_BITRATE = "192k"
@@ -215,6 +219,76 @@ const makeRunModel = (args: RunnerArgs) =>
     }
   })
 
+/** The vocals as 16 kHz mono, as the alignment model hears them. */
+const resample = (args: RunnerArgs, left: Float32Array, right: Float32Array) =>
+  Effect.map(
+    ffmpegRun(
+      ChildProcess.make(
+        args.ffmpeg,
+        [
+          "-nostdin",
+          "-v",
+          "error",
+          "-f",
+          "f32le",
+          "-ac",
+          "2",
+          "-ar",
+          String(SAMPLE_RATE),
+          "-i",
+          "-",
+          "-f",
+          "f32le",
+          "-ac",
+          "1",
+          "-ar",
+          String(ALIGN_SAMPLE_RATE),
+          "-"
+        ],
+        { stdin: Stream.fromIterable(interleave(left, right)) }
+      ),
+      "resample the vocals"
+    ),
+    (bytes) => new Float32Array(bytes.buffer, bytes.byteOffset, Math.floor(bytes.byteLength / 4))
+  )
+
+/**
+ * Writes `letters.json`: the letters the alignment model hears in the
+ * vocals, on the asked-for device, or the CPU when the GPU can't.
+ */
+const writeLetters = (args: RunnerArgs, alignModel: string, left: Float32Array, right: Float32Array) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem
+    const audio = yield* resample(args, left, right)
+    const open = (device: Device) =>
+      Effect.tryPromise({
+        try: () => ort.InferenceSession.create(alignModel, sessionOptions(args, device)),
+        catch: (cause) =>
+          new RunnerError({ message: `Loading the alignment model on ${deviceLabel(device)}: ${errorMessage(cause)}` })
+      })
+    const session = yield* Effect.acquireRelease(
+      open(args.device).pipe(
+        Effect.catch((error) => (args.device._tag === "Cpu" ? Effect.fail(error) : open({ _tag: "Cpu" })))
+      ),
+      (session) => Effect.promise(() => session.release().catch(() => undefined))
+    )
+    const letters = yield* Effect.tryPromise({
+      try: () =>
+        lettersOf(audio, async (chunk) => {
+          const outputs = await session.run({
+            audio: new ort.Tensor("float32", Float32Array.from(chunk), [1, chunk.length])
+          })
+          const output = outputs.logprobs
+          if (!(output?.data instanceof Float32Array) || output.dims[2] !== LABELS.length) {
+            throw new Error("The alignment model answered no letters")
+          }
+          return { logProbs: output.data, frames: output.dims[1] ?? 0 }
+        }),
+      catch: (cause) => new RunnerError({ message: `Hearing the letters failed: ${errorMessage(cause)}` })
+    })
+    yield* fs.writeFileString(`${args.outDir}/${LETTERS_FILE}`, lettersText(letters))
+  }).pipe(Effect.scoped)
+
 const program = Effect.gen(function* () {
   const raw = process.argv[2] ?? ""
   const args = yield* Schema.decodeUnknownEffect(RunnerArgsJson)(raw).pipe(
@@ -238,6 +312,12 @@ const program = Effect.gen(function* () {
     `${args.outDir}/pitch.json`,
     pitchTrackText(pitchTrack(vocals.left, vocals.right, SAMPLE_RATE))
   )
+  if (args.alignModel !== undefined) {
+    // Without the letters the lyrics are timed as before: never a reason to lose the track.
+    yield* writeLetters(args, args.alignModel, vocals.left, vocals.right).pipe(
+      Effect.catch((error) => report(`unaligned ${error.message.split("\n")[0]?.slice(0, 300) ?? ""}`))
+    )
+  }
 
   // The song minus its vocals, written over the song's own buffers.
   for (let i = 0; i < length; i++) {

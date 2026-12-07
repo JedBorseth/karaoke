@@ -7,6 +7,8 @@ import { Device } from "./device.ts"
  */
 export const RunnerArgs = Schema.Struct({
   model: Schema.String,
+  /** The lyrics alignment model, when there is one: the vocals' letters are worked out with it. */
+  alignModel: Schema.optional(Schema.String),
   song: Schema.String,
   outDir: Schema.String,
   ffmpeg: Schema.String,

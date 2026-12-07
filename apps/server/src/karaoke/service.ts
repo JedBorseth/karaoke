@@ -35,7 +35,7 @@ import {
   pickDevice
 } from "./device.ts"
 import { KaraokeJobs } from "./jobs.ts"
-import { checkModel, KARAOKE_MODEL } from "./model.ts"
+import { ALIGN_MODEL, checkAlignModel, checkModel, KARAOKE_MODEL } from "./model.ts"
 import { RunnerArgsJson } from "./runnerArgs.ts"
 import {
   initialState,
@@ -172,6 +172,11 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         Config.withDefault(path.join(dataDir, "models", KARAOKE_MODEL.fileName))
       )
     )
+    const alignModelPath = path.resolve(
+      yield* Config.String("KARAOKE_ALIGN_MODEL_PATH").pipe(
+        Config.withDefault(path.join(dataDir, "models", ALIGN_MODEL.fileName))
+      )
+    )
     const maxBytes = yield* Config.Number("KARAOKE_CACHE_MAX_BYTES").pipe(Config.withDefault(DEFAULT_MAX_BYTES))
     const minFreeBytes = yield* Config.Number("KARAOKE_MIN_FREE_BYTES").pipe(Config.withDefault(DEFAULT_MIN_FREE_BYTES))
     const threads = yield* Config.Int("KARAOKE_THREADS").pipe(Config.withDefault(DEFAULT_THREADS))
@@ -291,6 +296,21 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
       }
     })
 
+    let alignMissingLogged = false
+    /** The alignment model, when it is there; said once when it isn't. */
+    const alignModelNow = Effect.gen(function* () {
+      const checked = yield* Effect.result(checkAlignModel(fs, alignModelPath))
+      if (checked._tag === "Success") {
+        alignMissingLogged = false
+        return checked.success
+      }
+      if (!alignMissingLogged) {
+        alignMissingLogged = true
+        yield* Effect.logWarning(`${checked.failure.message}. Lyrics are timed from LRCLIB and the notes alone`)
+      }
+      return undefined
+    })
+
     const setProgress = (videoId: string, progress: number) =>
       update((s) => ({ ...s, working: Option.some({ videoId, progress }) }))
 
@@ -298,8 +318,10 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
     const runSeparation = (videoId: string, model: string, song: string) =>
       Effect.gen(function* () {
         const runner = fileURLToPath(new URL("./runner.ts", import.meta.url))
+        const alignModel = yield* alignModelNow
         const args = encodeRunnerArgs({
           model,
+          ...(alignModel === undefined ? {} : { alignModel }),
           song,
           outDir: cache.partFolder(videoId),
           ffmpeg,
@@ -319,6 +341,11 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
               Effect.gen(function* () {
                 if (line.startsWith("device ")) {
                   used = line.slice("device ".length).trim()
+                } else if (line.startsWith("unaligned ")) {
+                  yield* Effect.logWarning(
+                    "The lyrics will be timed without the vocals' letters",
+                    line.slice("unaligned ".length)
+                  )
                 } else if (line.startsWith("fallback ")) {
                   yield* Effect.logWarning("Vocal separation fell back to the CPU", line.slice("fallback ".length))
                 } else if (line.trim() !== "") {

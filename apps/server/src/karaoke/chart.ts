@@ -2,6 +2,8 @@
 
 import type { Chart, ChartLine, ChartNote, ChartWord, KeyShift, LyricLine, SongId } from "@karaoke/api"
 import { transposeSemitones } from "@karaoke/dsp"
+import { type AlignedLine, type AlignedLyrics, alignLyrics, wordsOf } from "./align.ts"
+import type { Letters } from "./letters.ts"
 import type { PitchTrack } from "./track.ts"
 
 /*
@@ -12,11 +14,15 @@ import type { PitchTrack } from "./track.ts"
  *   rather than what the separation left behind), smoothed, and cut where
  *   the voice stops or holds a new pitch for a few frames, so vibrato and
  *   slides stay one note. Each note's pitch is the median of its frames.
- * - Words: LRCLIB times most songs line by line only, so each line's words
- *   are spread over the singing inside the line, each word given sung time
- *   by its syllables, snapped onto a note's start when one is near, and
- *   ended where its singing stops (not across a rest). A line timed word by
- *   word keeps its times.
+ * - Words: where the alignment model heard them sung (`align.ts`), when
+ *   the vocals were run through it, each held while its singing goes on.
+ *   A line it couldn't find, or a song without it, is timed from LRCLIB
+ *   (moved by the song's offset, when there is one): LRCLIB times most
+ *   songs line by line only, so each line's words are spread over the
+ *   singing inside the line, each word given sung time by its syllables,
+ *   snapped onto a note's start when one is near, and ended where its
+ *   singing stops (not across a rest). A line timed word by word keeps its
+ *   times.
  *
  * The shapes are `@karaoke/api`'s `Chart`, which `@karaoke/dsp`'s stage and
  * scorer read as they are.
@@ -384,22 +390,82 @@ export const lineNotes = (
   return { firstNote: first, noteCount: count }
 }
 
-/** The lyrics' sung lines, each timed word by word, with its notes. */
+/**
+ * A line's words where the alignment found them (`align.ts`). A word with
+ * no letters to hear ("12:30") starts where the word before it was last
+ * heard. Each word is held while its singing goes on, up to the next word
+ * or `until`.
+ */
+export const alignedWords = (
+  texts: ReadonlyArray<string>,
+  aligned: AlignedLine,
+  until: number,
+  notes: ReadonlyArray<ChartNote>
+): Array<ChartWord> => {
+  const lineStart = aligned.words.find((word) => word !== undefined)?.startSeconds ?? 0
+  const starts: Array<number> = []
+  const heardTo: Array<number> = []
+  texts.forEach((_, i) => {
+    const word = aligned.words[i]
+    const before = starts[i - 1]
+    const earliest = before === undefined ? lineStart : before + MIN_WORD_SECONDS
+    if (word === undefined) {
+      const start = Math.max(earliest, heardTo[i - 1] ?? lineStart)
+      starts.push(start)
+      heardTo.push(start + MIN_WORD_SECONDS)
+    } else {
+      starts.push(Math.max(earliest, word.startSeconds))
+      heardTo.push(word.endSeconds)
+    }
+  })
+  const limit = Math.max(until, ...heardTo)
+  const spans: Array<Span> = notes
+    .filter((note) => note.endSeconds > lineStart && note.startSeconds < limit)
+    .map((note) => ({ start: Math.max(lineStart, note.startSeconds), end: Math.min(limit, note.endSeconds) }))
+  return texts.map((text, i) => {
+    const startSeconds = starts[i] ?? lineStart
+    const next = starts[i + 1] ?? limit
+    const heard = Math.max(heardTo[i] ?? startSeconds, startSeconds + MIN_WORD_SECONDS)
+    return {
+      startSeconds,
+      endSeconds: Math.min(next, Math.max(singingFrom(spans, startSeconds, next), heard)),
+      text
+    }
+  })
+}
+
+/**
+ * The lyrics' sung lines, each timed word by word, with its notes. With
+ * `aligned`, a line found in the singing takes its words' times from there,
+ * and the rest are moved by the song's offset, then timed over the notes.
+ */
 export const linesOf = (
   lyricLines: ReadonlyArray<LyricLine>,
   notes: ReadonlyArray<ChartNote>,
-  durationSeconds: number
+  durationSeconds: number,
+  aligned?: AlignedLyrics
 ): Array<ChartLine> => {
+  const offset = aligned?.offsetSeconds ?? 0
+  /** Where a line starts: where it was found, else LRCLIB's time moved by the offset. */
+  const startOf = (index: number): number | undefined => {
+    const line = lyricLines[index]
+    if (line === undefined) return undefined
+    const found = aligned?.lines[index]?.words.find((word) => word !== undefined)
+    return found?.startSeconds ?? line.startSeconds + offset
+  }
   const lines: Array<ChartLine> = []
   lyricLines.forEach((line, index) => {
-    const next = lyricLines[index + 1]
-    const end = next?.startSeconds ?? Math.min(durationSeconds, line.startSeconds + LAST_LINE_SECONDS)
+    const start = startOf(index) ?? line.startSeconds
+    const end = startOf(index + 1) ?? Math.min(durationSeconds, start + LAST_LINE_SECONDS)
     let words: Array<ChartWord>
-    const timed = line.words.filter((word) => word.text.trim() !== "")
-    if (timed.length > 0) {
-      const lastSung = notes
-        .filter((note) => note.startSeconds < end && note.endSeconds > line.startSeconds)
-        .at(-1)?.endSeconds
+    const found = aligned?.lines[index]
+    const timed = line.words
+      .filter((word) => word.text.trim() !== "")
+      .map((word) => ({ text: word.text, startSeconds: word.startSeconds + offset }))
+    if (found !== undefined) {
+      words = alignedWords(wordsOf(line.text), found, end, notes)
+    } else if (timed.length > 0) {
+      const lastSung = notes.filter((note) => note.startSeconds < end && note.endSeconds > start).at(-1)?.endSeconds
       const lineEnd = Math.min(end, Math.max(lastSung ?? 0, (timed.at(-1)?.startSeconds ?? 0) + 0.5))
       words = timed.map((word, i) => ({
         startSeconds: word.startSeconds,
@@ -407,8 +473,7 @@ export const linesOf = (
         text: word.text.trim()
       }))
     } else {
-      const texts = line.text.split(/\s+/u).filter((text) => text !== "")
-      words = timeWords(texts, line.startSeconds, end, notes, lines.at(-1)?.endSeconds)
+      words = timeWords(wordsOf(line.text), start, end, notes, lines.at(-1)?.endSeconds)
     }
     const first = words[0]
     const last = words.at(-1)
@@ -426,8 +491,16 @@ export const linesOf = (
 /** A song's chart in its own key, as it is kept: the API's `Chart` without the song and key. */
 export type SongChart = Omit<Chart, "videoId" | "keyShift">
 
-/** The chart of a song in its own key: its notes, and its lines when it has timed lyrics. */
-export const chartOf = (track: PitchTrack, lyricLines: ReadonlyArray<LyricLine> | null): SongChart => {
+/**
+ * The chart of a song in its own key: its notes, and its lines when it has
+ * timed lyrics, lined up with the singing when the vocals' `letters` were
+ * heard.
+ */
+export const chartOf = (
+  track: PitchTrack,
+  lyricLines: ReadonlyArray<LyricLine> | null,
+  letters: Letters | null = null
+): SongChart => {
   const notes = notesOf(track)
   const durationSeconds = track.midi.length / track.frameRate
   const lengths = notes.map((note) => note.endSeconds - note.startSeconds)
@@ -437,7 +510,15 @@ export const chartOf = (track: PitchTrack, lyricLines: ReadonlyArray<LyricLine> 
     low: notes.length > 0 ? weightedQuantile(pitches, lengths, 0.03) : DEFAULT_LOW,
     high: notes.length > 0 ? weightedQuantile(pitches, lengths, 0.97) : DEFAULT_HIGH,
     notes,
-    lines: lyricLines === null ? [] : linesOf(lyricLines, notes, durationSeconds)
+    lines:
+      lyricLines === null
+        ? []
+        : linesOf(
+            lyricLines,
+            notes,
+            durationSeconds,
+            letters === null ? undefined : alignLyrics(letters, lyricLines, durationSeconds)
+          )
   }
 }
 
