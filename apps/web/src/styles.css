@@ -113,10 +113,10 @@ body {
 }
 
 /*
- * The singing track (src/tv/scoring/trackScene.ts draws it in 3D): its
+ * The singing stage (src/tv/scoring/highwayScene.ts draws it in 3D): its
  * canvas covers the screen, over the visuals and under everything else, so
- * the runway can run off to the horizon behind the singer's strip and the
- * lyrics. The flat stage, for a TV without WebGL, keeps a dark band.
+ * the highway can run off into the distance past the stage's edges. The
+ * flat stage, for a TV without WebGL, keeps a dark band.
  */
 .stage-track {
   position: fixed;
@@ -142,50 +142,42 @@ body {
   );
 }
 
-/* drawStage.ts turns the flat stage on (and the track off) without WebGL. */
+/* drawStage.ts turns the flat stage on (and the 3D one off) without WebGL. */
 .stage-track[data-off],
 .stage-flat:not([data-on]) {
   display: none;
 }
 
 /*
- * The HUD either side of the track: mic 1 on the left and mic 2 on the
- * right, like their sabers. drawStage.ts writes the score, the combo and
- * the line's rating each frame, and marks a row data-hot on a long combo.
+ * The HUD over the stage: a card for each mic, in its color. drawStage.ts
+ * writes the score, the combo and the line's rating each frame, and marks a
+ * card data-hot on a long combo. Each part keeps its width, so the cards
+ * don't shuffle as the numbers change.
  */
 .stage-hud {
-  position: absolute;
-  inset: 0;
+  position: relative;
   z-index: 1;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
+  gap: 1.25rem;
+  margin-bottom: 0.75rem;
   pointer-events: none;
 }
 
 .stage-hud-row {
   --mic: #38bdf8;
   display: flex;
-  min-width: 18rem;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.25rem;
-  padding: 1.25rem 1.75rem;
-  border-left: 3px solid var(--mic);
-  border-radius: 0 1.5rem 1.5rem 0;
-  background: linear-gradient(90deg, rgb(8 8 20 / 0.82), rgb(8 8 20 / 0.35));
+  align-items: baseline;
+  gap: 1.25rem;
+  padding: 0.5rem 1.75rem 0.5rem 1.5rem;
+  border-left: 4px solid var(--mic);
+  border-radius: 0 1.25rem 1.25rem 0;
+  background: linear-gradient(90deg, rgb(8 8 20 / 0.85), rgb(8 8 20 / 0.5));
   box-shadow: -10px 0 30px -12px var(--mic);
 }
 
 .stage-hud-row[data-mic="mic2"] {
   --mic: #ff4fa3;
-  align-items: flex-end;
-  text-align: right;
-  border-left: 0;
-  border-right: 3px solid var(--mic);
-  border-radius: 1.5rem 0 0 1.5rem;
-  background: linear-gradient(270deg, rgb(8 8 20 / 0.82), rgb(8 8 20 / 0.35));
-  box-shadow: 10px 0 30px -12px var(--mic);
 }
 
 .stage-hud-mic {
@@ -197,7 +189,9 @@ body {
 }
 
 .stage-hud-score {
-  font-size: 4.5rem;
+  min-width: 5.5ch;
+  text-align: right;
+  font-size: 3.25rem;
   line-height: 1;
   font-weight: 900;
   font-variant-numeric: tabular-nums;
@@ -205,20 +199,16 @@ body {
 }
 
 .stage-hud-combo {
-  min-height: 3rem;
-  font-size: 2.75rem;
+  min-width: 8rem;
+  font-size: 2rem;
   line-height: 1.1;
   font-weight: 900;
   font-style: italic;
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: white;
-  transform-origin: var(--combo-origin, left) center;
+  transform-origin: left center;
   text-shadow: 0 0 0.35em color-mix(in oklab, var(--mic) 80%, transparent);
-}
-
-.stage-hud-row[data-mic="mic2"] .stage-hud-combo {
-  --combo-origin: right;
 }
 
 .stage-hud-row[data-hot] .stage-hud-combo {
@@ -229,35 +219,15 @@ body {
   filter: drop-shadow(0 0 0.3em rgb(255 150 30 / 0.65));
 }
 
-/* Drawing flat (no WebGL), the stage needs its full width: the HUD sits in a row over it. */
-[data-stage="flat"] > .stage-hud {
-  position: static;
-  justify-content: flex-end;
-  gap: 1rem;
-  margin-bottom: 0.5rem;
-}
-
-[data-stage="flat"] .stage-hud-row {
-  min-width: 0;
-  flex-direction: row;
-  align-items: baseline;
-  gap: 1rem;
-  padding: 0.25rem 1.5rem;
-}
-
 .stage-hud-rating {
-  min-height: 2.75rem;
-  font-size: 2.25rem;
+  min-width: 7.5rem;
+  font-size: 1.75rem;
   line-height: 1.2;
   font-weight: 900;
   letter-spacing: 0.02em;
   color: var(--rating, var(--color-spot));
-  transform-origin: var(--combo-origin, left) center;
+  transform-origin: left center;
   text-shadow: 0 0 0.4em color-mix(in oklab, var(--rating, var(--color-spot)) 60%, transparent);
-}
-
-.stage-hud-row[data-mic="mic2"] .stage-hud-rating {
-  --combo-origin: right;
 }
 
 /* The singer's name, and the open stage, in the stage's two lights. */

@@ -17,8 +17,8 @@ import { micColors, ratingColors } from "./stageStyle.ts"
 import type { MicPart, TakeScoring } from "./takeScoring.ts"
 
 /*
- * The singing stage flat, for a TV that can't draw the 3D track
- * (`trackScene.ts`) because it has no WebGL or lost it: drawn on a 2D
+ * The singing stage flat, for a TV that can't draw the 3D highway
+ * (`highwayScene.ts`) because it has no WebGL or lost it: drawn on a 2D
  * canvas, the song streaming right to left past a glowing sing line
  * (`stageGeometry.ts` places everything):
  *

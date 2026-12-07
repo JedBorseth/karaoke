@@ -24,8 +24,9 @@ import { formatScore } from "./stageStyle.ts"
 
 /*
  * Live scoring on the TV's stage. While a song is counted in and sung, it
- * sends the song's notes down a 3D track at the sing gate, with each mic's
- * pitch a saber across it, and each mic's running score and combo (drawn
+ * scrolls the song's notes along a 3D highway past a sing line, with each
+ * mic's voice a comet drawing its trail over them, and each mic's running
+ * score and combo (drawn
  * by `DrawScoring`, outside the view; see `drawStage.ts`). Once
  * the song is over (the stage's `Results`), it sends the take's scores to
  * the score book, once, and shows how it went: each mic's score, the
@@ -171,11 +172,11 @@ type H = Html.H<TvScoringMessage>
 const micLabel = (mic: MicId) => (mic === "mic1" ? "Mic 1" : "Mic 2")
 
 /**
- * The stage: the 3D track `DrawScoring` streams the song down, on a canvas
- * over the whole screen behind the page (`canvas[data-track]`), aimed so
- * the lanes at the sing gate fill this section (`[data-aim]`); each mic's
- * HUD either side of it, mic 1 left and mic 2 right, like their sabers.
- * The flat canvas inside the aim is for a TV without WebGL.
+ * The stage: the 3D highway `DrawScoring` scrolls the song along, on a
+ * canvas over the whole screen behind the page (`canvas[data-track]`),
+ * aimed so the lanes on the sing line fill this section (`[data-aim]`);
+ * over it, a card for each mic with its score, combo and line rating. The
+ * flat canvas inside the aim is for a TV without WebGL.
  */
 const Lanes = (h: H, take: { readonly entryId: QueueEntryId; readonly take: number }, check: MicCheck | undefined) =>
   h.section

@@ -1,7 +1,7 @@
 import type { Chart } from "@karaoke/dsp"
 
 /*
- * Where things go on the TV's singing stage (`stageCanvas.ts` draws it).
+ * Where things go on the TV's flat singing stage (`flatStage.ts` draws it).
  * The song streams from right to left past a fixed sing line: a note
  * reaches the line as it is sung, so the notes coming up are always in view
  * and the ones just sung trail off to the left with the singer's pitch
