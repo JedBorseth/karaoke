@@ -7,8 +7,11 @@
  * that), which makes YIN several times cheaper.
  *
  * The mic also hears the speakers, so a reading only counts as singing when
- * it is well above the room's level (the quieter end of the last few
- * seconds, between the singer's breaths), and clearly pitched.
+ * it is well above the room's level and clearly pitched. The room's level is
+ * the quietest moments of the last fifteen seconds: the breaths between
+ * lines and the gaps between verses. A shorter memory, or a less quiet share
+ * of it, ends up measuring the singer's own voice in a long, busy phrase and
+ * then mutes them for singing steadily.
  *
  * This can run inside an AudioWorklet's `process`, where a garbage collection
  * is an audible glitch: all working buffers are allocated once in
@@ -19,12 +22,12 @@
 import { makePitchTracker, type PitchEstimate, type PitchTracker } from "./pitch.ts"
 
 const TARGET_RATE = 16_000
-/** Readings the room's level is judged from: about the last five seconds. */
-const FLOOR_READINGS = 150
+/** Readings the room's level is judged from: about the last fifteen seconds. */
+const FLOOR_READINGS = 450
 /** The room's level: this share of the way up the recent readings. */
-const FLOOR_SHARE = 0.15
-/** Singing is at least this many times the floor, and at least `MIN_LEVEL`. */
-const ABOVE_FLOOR = 3
+const FLOOR_SHARE = 0.05
+/** Singing is at least this many times the floor (6 dB over it), and at least `MIN_LEVEL`. */
+const ABOVE_FLOOR = 2
 const MIN_LEVEL = 0.008
 
 export interface Reading {

@@ -40,6 +40,26 @@ describe("the singer's mic", () => {
     expect(listener.listen(tone(220, 48_000, 4096, 0.05)).midi).not.toBeNull()
   })
 
+  test("a singer who only stops to breathe is heard all the way through", () => {
+    const listener = makeListener(48_000)
+    // A quiet room, then thirty seconds of four-second phrases, loud and soft,
+    // each followed by half a second's breath.
+    for (let i = 0; i < 30; i++) listener.listen(tone(110, 48_000, 4096, 0.01))
+    let sung = 0
+    let heard = 0
+    for (let reading = 0; reading < 30 * 30; reading++) {
+      const phrase = reading % 135
+      if (phrase >= 120) {
+        listener.listen(tone(110, 48_000, 4096, 0.01))
+        continue
+      }
+      const amplitude = phrase % 40 < 20 ? 0.25 : 0.08
+      sung++
+      if (listener.listen(tone(220 + (phrase % 7) * 15, 48_000, 4096, amplitude)).midi !== null) heard++
+    }
+    expect(heard).toBe(sung)
+  })
+
   test("loud noise is not a pitch", () => {
     const listener = makeListener(48_000)
     let state = 12345

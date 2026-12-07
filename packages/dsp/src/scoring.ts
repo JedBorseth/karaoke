@@ -9,28 +9,35 @@
  * nobody measures: a buffer here, a network hop there. The scorer tries
  * every lag up to 0.7 s now and then, keeps the one the singing fits the
  * notes best at, and scores everything again when it moves. A reading
- * inside a note counts in full within a semitone of it, in whichever octave
- * is nearest (anyone may sing a part an octave up or down), and a little
- * within two.
+ * inside a note is judged by how many cents it is off the note, in whichever
+ * octave is nearest (anyone may sing a part an octave up or down): within
+ * `FULL_CREDIT_CENTS` it counts in full, and its credit falls away to
+ * nothing a semitone off. Singing in tune scores; singing near the tune
+ * scores a little; singing a semitone or more out scores nothing.
  *
- * A note is hit in full when three quarters of it is sung on pitch, since
- * consonants and breaths take the rest. Each note is worth its length,
- * golden notes twice, and the whole song 10 000.
+ * A note's hit is how much of it was sung times how in tune that singing
+ * was. Singing three quarters of a note's length counts as all of it, since
+ * consonants and breaths take the rest; how in tune is the readings' mean
+ * credit, so a note sung throughout but a quarter tone sharp earns only part
+ * of it, however long it is held. Each note is worth its length, golden
+ * notes twice, and the whole song 10 000.
  */
 
 import { type Chart, isGolden } from "./chart.ts"
 import type { MicSample } from "./listen.ts"
-import { semitonesOff } from "./pitch.ts"
+import { centsOff } from "./pitch.ts"
 
 /** The mic's readings a second. */
 const READINGS_PER_SECOND = 1000 / 30
-/** A note sung on pitch for this share of its length is hit in full. */
+/** A note sung for this share of its length counts as sung throughout. */
 const FULL_SHARE = 0.75
-/** Within this many semitones a reading counts in full. */
-const ON_PITCH = 1
-/** Within this many, a little (`NEAR_CREDIT`). */
-const NEAR_PITCH = 2
-const NEAR_CREDIT = 0.4
+/**
+ * Within this many cents of a note a reading counts in full: room for a
+ * singer's vibrato and drift, and for the chart's own error.
+ */
+const FULL_CREDIT_CENTS = 35
+/** From `FULL_CREDIT_CENTS` the credit falls in a line to nothing this far off: a semitone. */
+const NO_CREDIT_CENTS = 100
 /** The lag first assumed: the mic's buffer, and the network if there is one. */
 const FIRST_LAG = 0.2
 const MAX_LAG = 0.7
@@ -43,8 +50,8 @@ const FIT_EVERY = 2
 const FIT_MARGIN = 1.1
 /** Fitting needs at least this much credit to go on. */
 const FIT_MIN_CREDIT = 12
-/** Credit a line needs before it is rated: a few readings on its notes. */
-const RATED_CREDIT = 5
+/** Readings a line needs on its notes before it is rated, in tune or not. */
+const RATED_READINGS = 5
 /** Readings needed before the singer counts as having sung. */
 const SANG_READINGS = 45
 /** How long a line's rating shows, in song seconds. */
@@ -89,6 +96,8 @@ interface NoteScore {
   readonly midi: number
   /** The note's length, twice over for a golden note. */
   readonly weight: number
+  /** Readings heard in the note, and the credit they earned between them. */
+  heard: number
   credit: number
 }
 
@@ -101,17 +110,20 @@ interface LineScore {
   rated: boolean
 }
 
+/** How much of a note was hit, 0 to 1: how much of it was sung, times how in tune. */
 const hit = (note: NoteScore): number => {
+  if (note.heard === 0) return 0
   const expected = (note.end - note.start) * READINGS_PER_SECOND * FULL_SHARE
-  return Math.min(1, note.credit / Math.max(1, expected))
+  const sung = Math.min(1, note.heard / Math.max(1, expected))
+  return sung * (note.credit / note.heard)
 }
 
-/** How much of a note a reading earns: all of it on pitch, a little near. */
-const creditFor = (sung: number, note: number): number => {
-  const off = semitonesOff(sung, note)
-  if (off <= ON_PITCH) return 1
-  if (off <= NEAR_PITCH) return NEAR_CREDIT
-  return 0
+/** How much of a note a reading earns, 0 to 1: all of it in tune, less the further off it is. */
+export const creditFor = (sung: number, note: number): number => {
+  const off = centsOff(sung, note)
+  if (off <= FULL_CREDIT_CENTS) return 1
+  if (off >= NO_CREDIT_CENTS) return 0
+  return (NO_CREDIT_CENTS - off) / (NO_CREDIT_CENTS - FULL_CREDIT_CENTS)
 }
 
 /** The word for a score, as the results say it. */
@@ -154,6 +166,7 @@ export class Scorer {
       end: note.endSeconds,
       midi: note.midi + shift,
       weight: (note.endSeconds - note.startSeconds) * (isGolden(note) ? 2 : 1),
+      heard: 0,
       credit: 0
     }))
     const middle = (note: NoteScore): number => (note.start + note.end) / 2
@@ -204,7 +217,9 @@ export class Scorer {
   private credit(heardAt: number, midi: number): void {
     const index = this.noteAt(heardAt - this.lag)
     const note = this.notes[index]
-    if (note !== undefined) note.credit += creditFor(midi, note.midi)
+    if (note === undefined) return
+    note.heard++
+    note.credit += creditFor(midi, note.midi)
   }
 
   /**
@@ -270,7 +285,10 @@ export class Scorer {
     }
     if (best < FIT_MIN_CREDIT || best <= current * FIT_MARGIN) return
     this.lag = bestLag
-    for (const note of this.notes) note.credit = 0
+    for (const note of this.notes) {
+      note.heard = 0
+      note.credit = 0
+    }
     for (let i = 0; i < this.heardCount; i++) {
       const at = this.heardAt[i]
       const midi = this.heardMidi[i]
@@ -341,14 +359,14 @@ export class Scorer {
       if (line === undefined || line.rated || now < line.end + this.lag + 0.15) continue
       const late = now > line.end + this.lag + 1
       let weight = 0
-      let credit = 0
+      let heard = 0
       for (let i = line.first; i < line.last; i++) {
         const note = this.notes[i]
         if (note === undefined) continue
         weight += note.weight
-        credit += note.credit
+        heard += note.heard
       }
-      const sung = credit >= RATED_CREDIT
+      const sung = heard >= RATED_READINGS
       if (!sung && !late) continue
       line.rated = true
       if (weight <= 0 || !sung || late) continue

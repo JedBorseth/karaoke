@@ -4,8 +4,8 @@ import type { MicId } from "../../audio/MicSettings.ts"
 
 /*
  * Scoring one take: each mic that sings is scored against the song's melody
- * chart by its own `@karaoke/dsp` `Scorer` (octave-agnostic, a semitone of
- * tolerance, lag fitted as it goes). Pure, so it's tested without a browser;
+ * chart by its own `@karaoke/dsp` `Scorer` (octave-agnostic, full credit
+ * within a few dozen cents and none a semitone off, lag fitted as it goes). Pure, so it's tested without a browser;
  * `LiveScoring` feeds it the pitch worklets' frames and the stage draws it.
  *
  * Every frame is placed on the song's timeline by the AudioContext clock: the
