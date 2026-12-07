@@ -218,7 +218,10 @@ The song catalog searches YouTube Music and filters out karaoke/backing-track/co
 
 The server downloads each queued song's audio from YouTube Music with
 [yt-dlp](https://github.com/yt-dlp/yt-dlp), caches it on disk and serves it to
-the TV at `/audio/:videoId`. It is for **private home use**: keep it on your
+the TV at `/audio/:videoId`. Downloaded songs, their backing tracks, charts
+and lyrics are kept for good, so a song is only ever downloaded and prepared
+once; set `AUDIO_CACHE_MAX_BYTES` and `KARAOKE_CACHE_MAX_BYTES` to cap the
+disk they use ([Environment](#environment)). It is for **private home use**: keep it on your
 home network, and don't expose it to the internet without a party code
 ([Hosting a party](#hosting-a-party)).
 
@@ -268,12 +271,12 @@ token server is unauthenticated, so keep it that way.
 | `YTDLP_JS_RUNTIME`         | `node`                                          | JS runtime yt-dlp uses for YouTube's challenges (`--js-runtimes`)                                                                                  |
 | `FFMPEG_PATH`              | `ffmpeg`                                        | ffmpeg executable, for EBU R128 loudness measurement and for decoding and encoding karaoke tracks                                                  |
 | `KARAOKE_DATA_DIR`         | `./data`                                        | Server data; audio in `<data>/audio`, queue in `<data>/karaoke.sqlite`, lyrics cache in `<data>/lyrics.sqlite`, karaoke tracks in `<data>/karaoke` |
-| `AUDIO_CACHE_MAX_BYTES`    | 1 GiB                                           | Audio cache size; least recently used songs go first, queued songs never                                                                           |
+| `AUDIO_CACHE_MAX_BYTES`    | unlimited                                       | Audio cache size cap; unset, every downloaded song is kept for good. Set, least recently used songs go first, queued songs never                   |
 | `KARAOKE_MODEL_PATH`       | `<data>/models/htdemucs-ft-vocals.onnx`         | The vocal separation model ([Vocal separation](#vocal-separation))                                                                                 |
 | `KARAOKE_ALIGN_MODEL_PATH` | `<data>/models/wav2vec2-base-960h-letters.onnx` | The lyrics alignment model ([Lyrics alignment](#lyrics-alignment))                                                                                 |
 | `KARAOKE_DEVICE`           | `auto`                                          | Where separation runs: `auto` (the GPU with the most memory, if 4 GB or more), `cpu`, `cuda` or `cuda:<n>` (as `nvidia-smi` numbers them)          |
 | `KARAOKE_CUDA_DIR`         | unset                                           | CUDA libraries from `scripts/install-karaoke-cuda.sh`; unset, the system's are used                                                                |
-| `KARAOKE_CACHE_MAX_BYTES`  | 2 GiB                                           | Karaoke track cache size; least recently used go first, queued songs never                                                                         |
+| `KARAOKE_CACHE_MAX_BYTES`  | unlimited                                       | Karaoke track cache size cap; unset, every made track is kept for good. Set, least recently used go first, queued songs never                      |
 | `KARAOKE_MIN_FREE_BYTES`   | 3 GiB                                           | Memory the box must have free (available plus half the free swap) before a separation starts                                                       |
 | `KARAOKE_THREADS`          | `4`                                             | CPU threads for the model when it runs on the CPU                                                                                                  |
 | `KARAOKE_KEYS_MAX_BYTES`   | 512 MiB                                         | Key change cache size (`<data>/karaoke/keys`); least recently used go first, keys the queue wants never                                            |

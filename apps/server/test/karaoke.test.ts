@@ -420,6 +420,25 @@ describe("track cache", () => {
       assert.deepStrictEqual(readdirSync(directory).sort(), ["inqueueoldx", "newnewnewne"])
     }).pipe(Effect.provide(NodeServices.layer))
   )
+
+  it.effect("keeps every made track for good without a cap", () =>
+    Effect.gen(function* () {
+      const directory = yield* Effect.acquireRelease(
+        Effect.sync(() => mkdtempSync(join(tmpdir(), "karaoke-cache-"))),
+        (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true }))
+      )
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const cache = makeKaraokeCache(fs, path, directory, Number.POSITIVE_INFINITY)
+      for (const videoId of ["oldoldoldol", "newnewnewne"]) {
+        mkdirSync(cache.partFolder(videoId))
+        writeFileSync(join(cache.partFolder(videoId), "instrumental.m4a"), new Uint8Array(100))
+        yield* cache.keep(videoId, 1000, "cpu")
+      }
+      assert.deepStrictEqual(yield* cache.evict(new Set()), [])
+      assert.deepStrictEqual(readdirSync(directory).sort(), ["newnewnewne", "oldoldoldol"])
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
 })
 
 describe("model", () => {
