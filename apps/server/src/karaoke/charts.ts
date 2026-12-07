@@ -1,7 +1,7 @@
 import { ChartLine, ChartNote, type LyricLine, SongId } from "@karaoke/api"
 import { Context, Effect, Layer, Option, Result, Schema } from "effect"
 import { Catalog } from "../catalog/index.ts"
-import { queryOf } from "../lyrics/lrclib.ts"
+import { MATCHER_VERSION, queryOf } from "../lyrics/lrclib.ts"
 import { TimedLyrics } from "../lyrics/service.ts"
 import type { KaraokeCache } from "./cache.ts"
 import { chartOf, type SongChart } from "./chart.ts"
@@ -12,7 +12,8 @@ import { pitchTrackOf } from "./track.ts"
  * makes it as soon as the vocals are out (so it is ready with the song);
  * asking for a chart that isn't there makes it then. It is made again when
  * the charting changes (`CHART_VERSION`), and a chart made without lyrics
- * a week later, as LRCLIB keeps growing. When the lyrics can't be looked up
+ * a week later, as LRCLIB keeps growing, or as soon as the lyrics matcher
+ * changes (`MATCHER_VERSION`), as it may find them now. When the lyrics can't be looked up
  * just now (LRCLIB down), the chart is answered with its notes alone and not
  * kept, so the next ask tries again.
  */
@@ -66,6 +67,8 @@ const StoredChart = Schema.Struct({
   version: Schema.Number,
   madeAt: Schema.Number,
   hasLyrics: Schema.Boolean,
+  /** The lyrics matcher that looked for its lyrics; charts from before it was kept count as 0. */
+  matcher: Schema.optional(Schema.Number),
   chart: Schema.Struct({
     tuning: Schema.Finite,
     low: Schema.Finite,
@@ -105,11 +108,12 @@ const compact = (chart: SongChart): SongChart => ({
 
 /** `chart.json`'s text. */
 export const chartText = (chart: SongChart, hasLyrics: boolean, madeAt: number): string =>
-  encodeStored({ version: CHART_VERSION, madeAt, hasLyrics, chart: compact(chart) })
+  encodeStored({ version: CHART_VERSION, madeAt, hasLyrics, matcher: MATCHER_VERSION, chart: compact(chart) })
 
 /** Whether a kept chart can be used as it is at `now`. */
 export const isCurrentChart = (stored: StoredChart, now: number): boolean =>
-  stored.version === CHART_VERSION && (stored.hasLyrics || now - stored.madeAt < LYRICS_RETRY_MS)
+  stored.version === CHART_VERSION &&
+  (stored.hasLyrics || ((stored.matcher ?? 0) >= MATCHER_VERSION && now - stored.madeAt < LYRICS_RETRY_MS))
 
 /** The kept chart in `text`, if it is current at `now`. */
 export const keptChart = (text: string, now: number): Option.Option<SongChart> =>

@@ -11,7 +11,8 @@
     "typecheck": "tsc",
     "test": "vitest run",
     "test:watch": "vitest",
-    "smoke": "cd ../.. && .github/scripts/smoke.sh"
+    "smoke": "cd ../.. && .github/scripts/smoke.sh",
+    "lyrics:hit-rate": "node scripts/lyrics-hit-rate.ts"
   },
   "dependencies": {
     "@effect/platform-node": "catalog:",

@@ -32,6 +32,7 @@ import {
   PITCH_FILE
 } from "../src/karaoke/charts.ts"
 import { type PitchTrack, pitchTrack, pitchTrackText } from "../src/karaoke/track.ts"
+import { MATCHER_VERSION } from "../src/lyrics/lrclib.ts"
 
 const RATE = 44_100
 const midiHz = (midi: number) => 440 * 2 ** ((midi - 69) / 12)
@@ -317,6 +318,24 @@ describe("the kept chart", () => {
     const old = JSON.stringify({ ...JSON.parse(chartText(chart, true, madeAt)), version: CHART_VERSION + 1 })
     assert.isTrue(Option.isNone(keptChart(old, madeAt)))
     assert.isTrue(Option.isNone(keptChart("not json", madeAt)))
+  })
+
+  it("is made again when it has no lyrics and the lyrics matcher has changed since", () => {
+    const chart = chartOf(
+      {
+        frameRate: 100,
+        midi: Float32Array.from({ length: 50 }, () => 60),
+        rms: Float32Array.from({ length: 50 }, () => 0.1)
+      },
+      null
+    )
+    const madeAt = 1_000
+    const older = (hasLyrics: boolean, matcher: number | undefined) =>
+      JSON.stringify({ ...JSON.parse(chartText(chart, hasLyrics, madeAt)), matcher })
+    assert.isTrue(Option.isNone(keptChart(older(false, MATCHER_VERSION - 1), madeAt + 1)))
+    assert.isTrue(Option.isNone(keptChart(older(false, undefined), madeAt + 1)))
+    assert.isTrue(Option.isSome(keptChart(older(true, undefined), madeAt + 1)))
+    assert.isTrue(Option.isSome(keptChart(chartText(chart, false, madeAt), madeAt + 1)))
   })
 
   it.effect("is made from the track's pitch.json and the lyrics, kept, and made again only when it must", () =>

@@ -10,6 +10,7 @@ import {
   isSongForQuery,
   MAX_SEARCH_SUGGESTIONS,
   type MusicVideo,
+  musicVideoIdOf,
   musicVideoIds,
   rankSongsForQuery,
   songFromListItem,
@@ -73,15 +74,26 @@ const AUDIO_TRACK_TTL = Duration.days(1)
 const AUDIO_TRACK_CAPACITY = 4096
 const AUDIO_TRACK_CONCURRENCY = 8
 const AUDIO_TRACK_WAIT = Duration.seconds(4)
+/** Queueing a song waits longer for its audio track: a music video sings out of sync with lyrics timed to the album. */
+const SONG_TO_SING_WAIT = Duration.seconds(10)
 
 /** Song metadata lookups by videoId are cached for 1 hour. */
 const SONG_BY_ID_TTL = Duration.hours(1)
 const SONG_BY_ID_CAPACITY = 512
 
+/** A song looked up by id, and whether the id is a music video rather than the song's audio track. */
+type SongById = Readonly<{ song: Song; isMusicVideo: boolean }>
+
 export interface CatalogShape {
   readonly search: (query: string | undefined) => Effect.Effect<ReadonlyArray<Song>, CatalogUnavailable>
   readonly suggestions: (query: string) => Effect.Effect<ReadonlyArray<string>, CatalogUnavailable>
   readonly getById: (id: SongId) => Effect.Effect<Song, SongNotFound | CatalogUnavailable>
+  /**
+   * The song to queue for an id: when the id is a music video, its audio
+   * track (the album audio, which timed lyrics fit), if one is found;
+   * otherwise the song itself.
+   */
+  readonly songToSing: (id: SongId) => Effect.Effect<Song, SongNotFound | CatalogUnavailable>
 }
 
 const makeYouTube = Effect.gen(function* () {
@@ -134,6 +146,19 @@ const makeYouTube = Effect.gen(function* () {
     }).pipe(Effect.orElseSucceed(() => Option.none<Song>()))
 
   /**
+   * Starts looking up a music video's audio track, and answers a wait of at
+   * most `wait` for it: the track, or the video when it isn't found in time.
+   * The lookup is not cut short, so the cache keeps what it finds.
+   */
+  const audioTrackWithin = (song: Song, wait: Duration.Input): Effect.Effect<Effect.Effect<Song>> =>
+    Effect.map(Effect.forkDetach(audioTrackOf(song)), (lookup) =>
+      Fiber.join(lookup).pipe(
+        Effect.timeoutOption(wait),
+        Effect.map((maybeFound) => Option.getOrElse(Option.flatten(maybeFound), () => song))
+      )
+    )
+
+  /**
    * Swaps music videos for their official audio track (ATV) when found within
    * `AUDIO_TRACK_WAIT`, avoiding video intros/outros that desync karaoke lyrics.
    */
@@ -143,14 +168,7 @@ const makeYouTube = Effect.gen(function* () {
   ): Effect.Effect<ReadonlyArray<Song>> => {
     if (videoIds.size === 0) return Effect.succeed(songs)
     return Effect.forEach(songs, (song) =>
-      videoIds.has(song.videoId)
-        ? Effect.map(Effect.forkDetach(audioTrackOf(song)), (lookup) =>
-            Fiber.join(lookup).pipe(
-              Effect.timeoutOption(AUDIO_TRACK_WAIT),
-              Effect.map((maybeFound) => Option.getOrElse(Option.flatten(maybeFound), () => song))
-            )
-          )
-        : Effect.succeed(Effect.succeed(song))
+      videoIds.has(song.videoId) ? audioTrackWithin(song, AUDIO_TRACK_WAIT) : Effect.succeed(Effect.succeed(song))
     ).pipe(
       Effect.flatMap((waits) => Effect.all(waits, { concurrency: "unbounded" })),
       Effect.map((resolved) => Arr.dedupeWith(resolved, (left, right) => left.videoId === right.videoId))
@@ -209,17 +227,21 @@ const makeYouTube = Effect.gen(function* () {
     }
   )
 
-  const queueSongs = (contents: ReadonlyArray<Helpers.YTNode>) =>
+  /** The songs of an "up next" queue, each with whether it is a music video. */
+  const queueSongs = (contents: ReadonlyArray<Helpers.YTNode>): ReadonlyArray<SongById> =>
     filterSome(contents, (item) =>
       item.is(YTNodes.PlaylistPanelVideo)
-        ? songFromPlaylistPanelVideo(item.as(YTNodes.PlaylistPanelVideo))
+        ? Option.map(songFromPlaylistPanelVideo(item.as(YTNodes.PlaylistPanelVideo)), (song) => ({
+            song,
+            isMusicVideo: Option.isSome(musicVideoIdOf(item))
+          }))
         : Option.none()
     )
 
   const songsById = yield* Cache.makeWith(
     (id: SongId) =>
       lookUp(id, () => music.getUpNext(id)).pipe(
-        Effect.map((queue) => Arr.findFirst(queueSongs(queue.contents), ({ videoId }) => videoId === id)),
+        Effect.map((queue) => Arr.findFirst(queueSongs(queue.contents), ({ song }) => song.videoId === id)),
         Effect.flatMap(orNotFound(id))
       ),
     {
@@ -243,10 +265,15 @@ const makeYouTube = Effect.gen(function* () {
   })
 
   const getById = Effect.fn("Catalog.getById")(function* (id: SongId) {
-    return yield* Cache.get(songsById, id)
+    return (yield* Cache.get(songsById, id)).song
   })
 
-  return Catalog.of({ search, suggestions, getById })
+  const songToSing = Effect.fn("Catalog.songToSing")(function* (id: SongId) {
+    const { song, isMusicVideo } = yield* Cache.get(songsById, id)
+    return isMusicVideo ? yield* Effect.flatten(audioTrackWithin(song, SONG_TO_SING_WAIT)) : song
+  })
+
+  return Catalog.of({ search, suggestions, getById, songToSing })
 })
 
 const matchesMemoryQuery = (song: Song, query: string): boolean => {
@@ -283,6 +310,12 @@ export class Catalog extends Context.Service<Catalog, CatalogShape>()("karaoke/C
       const byId = new Map<SongId, Song>(initialSongs.map((song) => [song.videoId, song]))
       const all = Arr.fromIterable(byId.values())
 
+      const getById = Effect.fn("Catalog.memory.getById")(function* (id: SongId) {
+        const song = byId.get(id)
+        if (song === undefined) return yield* new SongNotFound({ id })
+        return song
+      })
+
       return Catalog.of({
         search: (query) =>
           Effect.sync(() => {
@@ -292,11 +325,9 @@ export class Catalog extends Context.Service<Catalog, CatalogShape>()("karaoke/C
             return rankSongsForQuery(trimmed, matched)
           }),
         suggestions: (query) => Effect.sync(() => memorySuggestions(all, query)),
-        getById: Effect.fn("Catalog.memory.getById")(function* (id) {
-          const song = byId.get(id)
-          if (song === undefined) return yield* new SongNotFound({ id })
-          return song
-        })
+        getById,
+        // The seed songs are audio tracks already.
+        songToSing: getById
       })
     })
 

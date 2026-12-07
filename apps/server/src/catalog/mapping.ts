@@ -554,26 +554,36 @@ export const audioTrackQuery = (video: MusicVideo): string => {
   })
 }
 
+/** A remaster label: "(Digital Remaster)", "[2011 Remaster]", " - Remastered 2009". */
+const REMASTER_LABEL = /\s*[([][^)\]]*\bremaster(ed)?\b[^)\]]*[)\]]|\s+[-–—]\s+[^-–—]*\bremaster(ed)?\b.*$/gi
+
+/**
+ * A title without its remaster label: a remaster is the same recording,
+ * sung the same. A live remaster ("(Live / Remastered)") keeps its label: it
+ * is another performance.
+ */
+const withoutRemaster = (title: string): string =>
+  title.replace(REMASTER_LABEL, (label) => (/\blive\b/i.test(label) ? label : ""))
+
 /**
  * The audio track of a song that YouTube Music found as its music video: the
  * song among `songs` (a song search for the same words) with the same title
- * by the same artist.
+ * by the same artist, or else the same title once remaster labels are left
+ * out ("Bohemian Rhapsody (Digital Remaster)" is "Bohemian Rhapsody").
  */
 export const audioTrackFor = (video: MusicVideo, songs: ReadonlyArray<Song>): Option.Option<Song> => {
-  const title = comparableTitle(video.title, video.artists)
   const hasLinkedArtist = Arr.some(video.artists, ({ id }) => id !== undefined)
+  const bySameArtist = (song: Song) =>
+    !hasLinkedArtist ||
+    Arr.some(song.artists, (artist) => Arr.some(video.artists, (other) => isSameArtist(artist, other)))
+  const withTitle = (titleOf: (song: MusicVideo) => string) => {
+    const title = titleOf(video)
+    return Arr.findFirst(songs, (song) => Str.isNonEmpty(title) && titleOf(song) === title && bySameArtist(song))
+  }
   return pipe(
     Arr.findFirst(songs, (song) => song.videoId === video.videoId),
-    Option.orElse(() =>
-      Arr.findFirst(
-        songs,
-        (song) =>
-          Str.isNonEmpty(title) &&
-          comparableTitle(song.title, song.artists) === title &&
-          (!hasLinkedArtist ||
-            Arr.some(song.artists, (artist) => Arr.some(video.artists, (other) => isSameArtist(artist, other))))
-      )
-    )
+    Option.orElse(() => withTitle((song) => comparableTitle(song.title, song.artists))),
+    Option.orElse(() => withTitle((song) => comparableTitle(withoutRemaster(song.title), song.artists)))
   )
 }
 

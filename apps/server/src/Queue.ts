@@ -85,7 +85,8 @@ export const makeQueue = Effect.fnUntraced(function* (store: QueueStore) {
     changes: SubscriptionRef.changes(entries).pipe(Stream.drop(1)),
     watch: SubscriptionRef.changes(entries),
     enqueue: Effect.fn("Queue.enqueue")(function* (input) {
-      const song = yield* catalog.getById(input.songId)
+      // A music video is queued as its audio track, which the lyrics are timed to.
+      const song = yield* catalog.songToSing(input.songId)
       const entry = new QueueEntry({
         id: QueueEntryId.make(crypto.randomUUID()),
         singer: input.singer,
