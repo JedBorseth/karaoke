@@ -6,7 +6,7 @@
 import { describe, expect, test } from "vitest"
 import { type Chart, transposeSemitones } from "../src/chart.ts"
 import { makeBatch } from "../src/listen.ts"
-import { Scorer, wordFor } from "../src/scoring.ts"
+import { creditFor, Scorer, wordFor } from "../src/scoring.ts"
 
 const note = (start: number, end: number, midi: number) => ({ startSeconds: start, endSeconds: end, midi })
 const word = (start: number, end: number, text: string) => ({
@@ -67,11 +67,33 @@ describe("the scorer", () => {
     const off = new Scorer(chart())
     sing(off, chart(), 9.0, 21.0, 6, 0.2)
     expect(off.score()).toBeLessThan(2000)
+  })
 
-    const near = new Scorer(chart())
-    sing(near, chart(), 9.0, 21.0, 1.5, 0.2)
-    expect(near.score()).toBeGreaterThan(3000)
-    expect(near.score()).toBeLessThan(6000)
+  test("in tune scores high, a little off less, and out of tune hardly at all", () => {
+    const scoreSung = (shift: number) => {
+      const scorer = new Scorer(chart())
+      sing(scorer, chart(), 9.0, 21.0, shift, 0.2)
+      return scorer.score()
+    }
+    // A little flat or sharp is still in tune.
+    expect(scoreSung(-0.3)).toBeGreaterThan(9500)
+    expect(scoreSung(0.3)).toBeGreaterThan(9500)
+    // A quarter tone off is clearly worse than in tune, but not nothing.
+    expect(scoreSung(0.5)).toBeLessThan(9500)
+    expect(scoreSung(0.5)).toBeGreaterThan(6000)
+    // A semitone or more off is out of tune, and scores next to nothing.
+    expect(scoreSung(1)).toBeLessThan(1000)
+    expect(scoreSung(-1)).toBeLessThan(1000)
+    expect(scoreSung(1.5)).toBeLessThan(1000)
+    expect(scoreSung(2)).toBeLessThan(1000)
+  })
+
+  test("credit falls from full in tune to nothing a semitone off", () => {
+    expect(creditFor(60.2, 60)).toBe(1)
+    expect(creditFor(48.3, 60)).toBe(1)
+    expect(creditFor(60.675, 60)).toBeCloseTo(0.5)
+    expect(creditFor(59, 60)).toBe(0)
+    expect(creditFor(66, 60)).toBe(0)
   })
 
   test("an octave up counts too", () => {
@@ -166,15 +188,20 @@ describe("the scorer", () => {
     sing(great, chart(), 10.0, 13.8, 0, 0.2)
     expect(great.rating(15.2)).toBe("Great")
 
-    // Near-pitch (1.5 semitones off -> 0.4 credit per reading, ~53% hit) => Good
+    // 60 cents off (about 0.62 credit per reading, so ~62% of each note) => Good
     const good = new Scorer(chart())
-    sing(good, chart(), 9.0, 15.0, 1.5, 0.2)
+    sing(good, chart(), 9.0, 15.0, 0.6, 0.2)
     expect(good.rating(15.2)).toBe("Good")
 
-    // Only 1 of 5 notes in line 1 (~20%, >= 5 credit) => Keep going
+    // Only 1 of 5 notes in line 1 (~20%, >= 5 readings) => Keep going
     const keepGoing = new Scorer(chart())
     sing(keepGoing, chart(), 10.0, 10.8, 0, 0.2)
     expect(keepGoing.rating(15.2)).toBe("Keep going")
+
+    // The whole line sung a semitone off => Keep going, not silence
+    const sour = new Scorer(chart())
+    sing(sour, chart(), 9.0, 15.0, 1, 0.2)
+    expect(sour.rating(15.2)).toBe("Keep going")
   })
 
   test("shows the sung pitch for a moment", () => {
