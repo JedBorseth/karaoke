@@ -58,7 +58,7 @@ If a PR for the branch already exists (`gh pr view`), reuse it. Otherwise:
 gh pr create --base main --title "<what changed, plain words>" --body-file <file>
 ```
 
-The body has a short summary of what changed and why, a "Testing" section listing what you ran, and any new dependencies. End it with the PR attribution line your harness gives you, if any. Do not open it as a draft.
+The body has a short summary of what changed and why, a "Testing" section listing what you ran, any new dependencies, and `Closes #<N>` for the issue you claimed with the [claim-issue](../claim-issue/SKILL.md) skill. End it with the PR attribution line your harness gives you, if any. Do not open it as a draft.
 
 In T3 Code, link the PR to the thread with `link_pull_request` right after you create it.
 

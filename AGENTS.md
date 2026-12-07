@@ -1,5 +1,9 @@
 # Agent instructions
 
+## Claim the work first
+
+Other agents and people work on this repository at the same time. Before you change files, run the [claim-issue](.agents/skills/claim-issue/SKILL.md) skill: check which GitHub issues are `in-progress` and `ready`, stop if your task overlaps someone else's, and claim (or file) a short issue for your task. Do this without being asked. Skip it only for read-only work.
+
 ## Land every change
 
 When a task changes files in this repository, finish it with the [ship-pr](.agents/skills/ship-pr/SKILL.md) skill: open a pull request, wait for every CI check to pass, fix any failures, and squash-merge it into `main`. Do this without being asked. Skip it only for read-only work, or when the user says not to push, not to merge, draft only, or local only.
