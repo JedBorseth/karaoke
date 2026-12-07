@@ -112,22 +112,8 @@ body {
   mask-image: linear-gradient(to right, black calc(100% - 4rem), transparent);
 }
 
-/*
- * The singing stage (src/tv/scoring/highwayScene.ts draws it in 3D): its
- * canvas covers the screen, over the visuals and under everything else, so
- * the highway can run off into the distance past the stage's edges. The
- * flat stage, for a TV without WebGL, keeps a dark band.
- */
-.stage-track {
-  position: fixed;
-  inset: 0;
-  z-index: -5;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.stage-flat {
+/* The singing stage's canvas (src/tv/scoring/flatStage.ts draws it), on a dark band. */
+.stage-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -140,12 +126,6 @@ body {
     rgb(6 6 14 / 0.5) 86%,
     rgb(6 6 14 / 0) 100%
   );
-}
-
-/* drawStage.ts turns the flat stage on (and the 3D one off) without WebGL. */
-.stage-track[data-off],
-.stage-flat:not([data-on]) {
-  display: none;
 }
 
 /*

@@ -8,8 +8,8 @@ import { drawStage } from "./drawStage.ts"
 import { LiveScoring } from "./LiveScoring.ts"
 
 /**
- * Draws the take on stage into the element: its notes scrolling along the
- * 3D highway past the sing line, each mic's voice and running score (see
+ * Draws the take on stage into the element: its notes scrolling past the
+ * sing line, each mic's voice and running score (see
  * `drawStage.ts`), every frame, from the take `LiveScoring` scores, the
  * `AudioEngine`'s song clock, and the beat of the visuals' show
  * (`ShowPulse`) when the TV has one.

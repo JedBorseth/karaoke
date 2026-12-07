@@ -1,7 +1,7 @@
 ---
 
 name: sync-review
-description: The feedback loop for lyric timing and TV sync. Scores every chart's word timings against an independent hearing of the vocals (Whisper), records a real take on the TV headlessly, and reviews it (what the screen lit against what the video plays, plus contact sheets of every line). Use for any change to lyric alignment, charts, the song clock or the TV's lyrics and notes (align.ts, chart.ts, LyricTiming, FollowSongClock, highwayScene, flatStage), when asked to demo, record or "watch" a song, or when someone says the lyrics are out of sync.
+description: The feedback loop for lyric timing and TV sync. Scores every chart's word timings against an independent hearing of the vocals (Whisper), records a real take on the TV headlessly, and reviews it (what the screen lit against what the video plays, plus contact sheets of every line). Use for any change to lyric alignment, charts, the song clock or the TV's lyrics and notes (align.ts, chart.ts, LyricTiming, FollowSongClock, flatStage), when asked to demo, record or "watch" a song, or when someone says the lyrics are out of sync.
 ---
 
 # Sync review

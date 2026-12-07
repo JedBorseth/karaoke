@@ -17,9 +17,8 @@ import { micColors, ratingColors } from "./stageStyle.ts"
 import type { MicPart, TakeScoring } from "./takeScoring.ts"
 
 /*
- * The singing stage flat, for a TV that can't draw the 3D highway
- * (`highwayScene.ts`) because it has no WebGL or lost it: drawn on a 2D
- * canvas, the song streaming right to left past a glowing sing line
+ * The TV's singing stage, drawn flat on a 2D canvas: the song streaming
+ * right to left past a glowing sing line that pulses with the beat
  * (`stageGeometry.ts` places everything):
  *
  * - the notes to hit, as glass capsules on semitone lanes, tinted by pitch
@@ -46,6 +45,12 @@ const RATING_SECONDS = 1.6
 const FLARE_AT = 0.85
 
 const GOLD = "#ffd60a"
+
+/** The song's beat, from the visuals' show (`ShowPulse`), for the sing line to pulse with; null without one. */
+export interface StagePulse {
+  /** The kick, 0 to 1. */
+  readonly kick: number
+}
 const FONT = "Inter, ui-sans-serif, system-ui, sans-serif"
 
 /** What the stage remembers from frame to frame. */
@@ -99,6 +104,8 @@ interface Frame {
   readonly height: number
   /** Seconds on the performance clock, for what pulses and shimmers. */
   readonly clock: number
+  /** The beat's kick, 0 to 1, or null without the visuals' show. */
+  readonly kick: number | null
   readonly noteHeight: number
   readonly singX: number
   readonly laneTop: number
@@ -263,7 +270,10 @@ const drawSingLine = (f: Frame) => {
   const bottom = f.ribbonTop - h * 0.2
   const beam = ctx.createLinearGradient(singX - h * 1.5, 0, singX + h * 1.5, 0)
   beam.addColorStop(0, "rgba(255, 255, 255, 0)")
-  beam.addColorStop(0.5, `rgba(255, 255, 255, ${(0.1 + 0.04 * Math.sin(f.clock * 4)).toFixed(3)})`)
+  beam.addColorStop(
+    0.5,
+    `rgba(255, 255, 255, ${(f.kick === null ? 0.1 + 0.04 * Math.sin(f.clock * 4) : 0.08 + 0.16 * f.kick).toFixed(3)})`
+  )
   beam.addColorStop(1, "rgba(255, 255, 255, 0)")
   ctx.fillStyle = beam
   ctx.fillRect(singX - h * 1.5, top, h * 3, bottom - top)
@@ -454,6 +464,7 @@ const drawFrame = (
   height: number,
   clock: number,
   dt: number,
+  kick: number | null,
   memory: StageMemory
 ) => {
   ctx.clearRect(0, 0, width, height)
@@ -471,6 +482,7 @@ const drawFrame = (
     width,
     height,
     clock,
+    kick,
     noteHeight,
     singX: SING_LINE * width,
     laneTop,
@@ -502,8 +514,11 @@ export class FlatStage {
     this.canvas = canvas
   }
 
-  /** Draws `take` at song second `now`; `clock` is the performance clock and `dt` the time since the last frame, in seconds. */
-  render(take: TakeScoring, now: number, clock: number, dt: number): void {
+  /**
+   * Draws `take` at song second `now`; `clock` is the performance clock and
+   * `dt` the time since the last frame, in seconds, and `pulse` the beat.
+   */
+  render(take: TakeScoring, now: number, clock: number, dt: number, pulse: StagePulse | null = null): void {
     if (take !== this.memoryOf) {
       this.memory = newMemory()
       this.memoryOf = take
@@ -517,7 +532,8 @@ export class FlatStage {
       }
     }
     const ctx = this.size()
-    if (ctx !== null) drawFrame(ctx, take, now, this.canvas.width, this.canvas.height, clock, dt, this.memory)
+    if (ctx !== null)
+      drawFrame(ctx, take, now, this.canvas.width, this.canvas.height, clock, dt, pulse?.kick ?? null, this.memory)
   }
 
   clear(): void {
