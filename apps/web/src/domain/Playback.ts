@@ -29,7 +29,13 @@ export const TrackRequest = Schema.Struct({
    */
   keyShift: Schema.optional(KeyShift),
   /** Where to start, in seconds into the song. Defaults to the start. */
-  startAtSeconds: Schema.optional(Schema.Finite)
+  startAtSeconds: Schema.optional(Schema.Finite),
+  /**
+   * When to start (epoch ms), for a song cued during a count-in: it loads
+   * now and starts then, so the count-in hides the download. Defaults to as
+   * soon as it loads.
+   */
+  startsAtEpochMs: Schema.optional(Schema.Finite)
 })
 export type TrackRequest = typeof TrackRequest.Type
 

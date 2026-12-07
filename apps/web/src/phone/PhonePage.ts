@@ -270,7 +270,7 @@ const prepTone: Record<PrepLabel["tone"], string> = {
 const PrepBadge = (h: Html.H<PhonePageMessage>, label: PrepLabel | undefined) =>
   label !== undefined &&
   h.span
-    .class("mt-1 inline-block rounded-full px-3 py-0.5 text-xs font-semibold whitespace-nowrap", prepTone[label.tone])
+    .class("inline-block rounded-full px-3 py-0.5 text-xs font-semibold whitespace-nowrap", prepTone[label.tone])
     .children(label.text)
 
 const smallKeyButton = (h: Html.H<PhonePageMessage>, label: string, text: string) =>
@@ -289,12 +289,12 @@ const EntryKey = (h: Html.H<PhonePageMessage>, entry: QueueEntry, mine: boolean,
   const badge = h.span
     .class("inline-block rounded-full bg-glow/20 px-3 py-0.5 text-xs font-semibold whitespace-nowrap text-white/90")
     .children(keyLabel(entry.keyShift))
-  if (!mine) return entry.keyShift !== 0 && h.span.class("mt-1 mr-2 inline-block").children(badge)
+  if (!mine) return entry.keyShift !== 0 && badge
   const step = (direction: -1 | 1) =>
     PhonePageMessage.ClickedSetEntryKey({ id: entry.id, keyShift: stepKey(entry.keyShift, direction) })
   return h.span
     .attrs({ role: "group", "aria-label": `Key for ${entry.song.title}` })
-    .class("mt-1 mr-2 inline-flex items-center gap-1 align-middle")
+    .class("inline-flex items-center gap-1")
     .children(
       smallKeyButton(h, `Lower ${entry.song.title} a semitone`, "−")
         .disabled(busy || !canStepKey(entry.keyShift, -1))
@@ -335,26 +335,30 @@ const QueueRow = (
 ) =>
   h.li
     .key(entry.id)
-    .class("flex items-center gap-3 rounded-2xl px-4 py-3", mine ? "bg-glow/20 ring-1 ring-glow" : "bg-panel")
+    .class("flex flex-col gap-2 rounded-2xl px-4 py-3", mine ? "bg-glow/20 ring-1 ring-glow" : "bg-panel")
     .children(
-      h.span.class("w-8 shrink-0 text-center text-xl font-black text-white/50").children(String(index + 1)),
+      h.div.class("flex items-center gap-3").children(
+        h.span.class("w-8 shrink-0 text-center text-xl font-black text-white/50").children(String(index + 1)),
+        h.div
+          .class("min-w-0 flex-1")
+          .children(
+            h.p.class("truncate font-semibold").children(mine ? `${entry.singer} (you)` : entry.singer),
+            h.p.class("truncate text-sm text-white/60").children(`${entry.song.title} · ${songByline(entry.song)}`)
+          ),
+        iconButton(h, `Move ${entry.singer}'s ${entry.song.title} up`, "↑")
+          .disabled(busy || index === 0)
+          .on("click", PhonePageMessage.ClickedMoveUp({ id: entry.id })),
+        iconButton(h, `Move ${entry.singer}'s ${entry.song.title} down`, "↓")
+          .disabled(busy || index === count - 1)
+          .on("click", PhonePageMessage.ClickedMoveDown({ id: entry.id })),
+        iconButton(h, `Remove ${entry.singer}'s ${entry.song.title}`, "✕")
+          .disabled(busy)
+          .on("click", PhonePageMessage.ClickedRemove({ id: entry.id }))
+      ),
+      // On a line of its own, so the key buttons never slide under the row's buttons on a narrow phone.
       h.div
-        .class("min-w-0 flex-1")
-        .children(
-          h.p.class("truncate font-semibold").children(mine ? `${entry.singer} (you)` : entry.singer),
-          h.p.class("truncate text-sm text-white/60").children(`${entry.song.title} · ${songByline(entry.song)}`),
-          EntryKey(h, entry, mine, busy),
-          PrepBadge(h, prepLabel(entry.prep))
-        ),
-      iconButton(h, `Move ${entry.singer}'s ${entry.song.title} up`, "↑")
-        .disabled(busy || index === 0)
-        .on("click", PhonePageMessage.ClickedMoveUp({ id: entry.id })),
-      iconButton(h, `Move ${entry.singer}'s ${entry.song.title} down`, "↓")
-        .disabled(busy || index === count - 1)
-        .on("click", PhonePageMessage.ClickedMoveDown({ id: entry.id })),
-      iconButton(h, `Remove ${entry.singer}'s ${entry.song.title}`, "✕")
-        .disabled(busy)
-        .on("click", PhonePageMessage.ClickedRemove({ id: entry.id }))
+        .class("flex flex-wrap items-center gap-2 pl-11 empty:hidden")
+        .children(EntryKey(h, entry, mine, busy), PrepBadge(h, prepLabel(entry.prep)))
     )
 
 const stagePhase = (stage: Exclude<Stage, { readonly _tag: "Idle" }>) => {

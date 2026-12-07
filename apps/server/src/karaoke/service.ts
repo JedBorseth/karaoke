@@ -26,6 +26,13 @@ import { type KaraokePart, makeKaraokeCache, type TrackFile } from "./cache.ts"
 import type { SongChart } from "./chart.ts"
 import { ChartLyrics, makeChartStore } from "./charts.ts"
 import {
+  CUDA_PROVIDER_FIX,
+  CUDA_PROVIDER_LIBRARY,
+  cudaProviderPath,
+  hasCudaBuild,
+  onnxRuntimeFolder
+} from "./cudaProvider.ts"
+import {
   type Device,
   type DeviceSetting,
   deviceLabel,
@@ -210,7 +217,21 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
             Effect.map(parseGpus),
             Effect.orElseSucceed(() => [])
           )
-    const device: Device = pickDevice(setting, gpus)
+    const picked: Device = pickDevice(setting, gpus)
+    // A GPU is no use without onnxruntime-node's CUDA provider: say so, and how to get it, rather than fall back each song.
+    const provider = Option.map(onnxRuntimeFolder(), cudaProviderPath)
+    const hasProvider =
+      picked._tag === "Cpu" ||
+      !hasCudaBuild() ||
+      (Option.isSome(provider) && (yield* fs.exists(provider.value).pipe(Effect.orElseSucceed(() => false))))
+    if (!hasProvider) {
+      yield* Effect.logWarning(
+        `${deviceLabel(picked)} is there, but onnxruntime-node's CUDA execution provider is not ` +
+          `(${Option.getOrElse(provider, () => CUDA_PROVIDER_LIBRARY)}), so vocal separation runs on the CPU. ` +
+          `Install it with \`${CUDA_PROVIDER_FIX}\` from the repository root and restart.`
+      )
+    }
+    const device: Device = hasProvider ? picked : { _tag: "Cpu" }
     const libraryPath = Option.isSome(cudaDir) ? yield* cudaLibraryPath(fs, path, cudaDir.value) : []
     const runnerEnv: Record<string, string> = {
       // Number GPUs as nvidia-smi does, so `cuda:<n>` means the same card.

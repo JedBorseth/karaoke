@@ -173,7 +173,7 @@ const Lanes = (h: H, take: { readonly entryId: QueueEntryId; readonly take: numb
     .onMount(DrawScoring({ entryId: take.entryId, take: take.take }))
     .children(
       h.div
-        .class("relative h-56 overflow-hidden rounded-3xl bg-panel/70")
+        .class("relative h-48 overflow-hidden rounded-3xl bg-panel/70")
         .children(h.canvas.attr("aria-hidden", "true").class("absolute inset-0 h-full w-full")),
       check?._tag === "Listening" &&
         h.ul
