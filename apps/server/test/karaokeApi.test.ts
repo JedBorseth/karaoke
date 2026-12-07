@@ -19,6 +19,7 @@ import { KeyShifts } from "../src/karaoke/keyService.ts"
 import { KaraokeHandlers } from "../src/karaoke/routes.ts"
 import { KaraokePrep, KaraokePrepLive } from "../src/karaoke/service.ts"
 import { withPrep } from "../src/karaoke/status.ts"
+import { Party } from "../src/party/Party.ts"
 import { Queue } from "../src/Queue.ts"
 import { Session } from "../src/session/Session.ts"
 
@@ -99,6 +100,7 @@ const makeClient = HttpApiTest.groups(Api, ["karaoke", "queue"])
 const TestLayer = Layer.mergeAll(QueueHandlers, KaraokeHandlers).pipe(
   Layer.provide(Session.layer),
   Layer.provide(Queue.layerMemory),
+  Layer.provide(Party.layerOff),
   Layer.provide(Catalog.makeMemoryLayer(SEED_SONGS)),
   Layer.provide(FakePrepLayer),
   Layer.provide(KeyShifts.layerNone),

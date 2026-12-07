@@ -17,6 +17,8 @@ import { KaraokeHandlers } from "./karaoke/routes.ts"
 import { KaraokePrep, KaraokePrepLive } from "./karaoke/service.ts"
 import { Lrclib, queryOf } from "./lyrics/lrclib.ts"
 import { TimedLyrics, TimedLyricsLive, TimedLyricsMemory } from "./lyrics/service.ts"
+import { Party } from "./party/Party.ts"
+import { PartyHandlers, PartyRoutes } from "./party/routes.ts"
 import { Queue } from "./Queue.ts"
 import { ScoresHandlers } from "./scores/routes.ts"
 import { ScoreBook } from "./scores/ScoreBook.ts"
@@ -37,7 +39,7 @@ const SongsHandlers = HttpApiBuilder.group(
   })
 )
 
-/** Needs `Queue`, `KaraokePrep`, `KeyShifts` and `Session`. */
+/** Needs `Queue`, `KaraokePrep`, `KeyShifts`, `Session` and `Party`. */
 export const QueueHandlers = HttpApiBuilder.group(
   Api,
   "queue",
@@ -46,6 +48,7 @@ export const QueueHandlers = HttpApiBuilder.group(
     const prep = yield* KaraokePrep
     const keys = yield* KeyShifts
     const session = yield* Session
+    const party = yield* Party
     // Another key needs a server that can render one.
     const checkKey = (keyShift: number | undefined) =>
       keyShift === undefined || keyShift === 0 ? Effect.void : keys.check
@@ -54,7 +57,9 @@ export const QueueHandlers = HttpApiBuilder.group(
       // key change); the session's stream sends it too, "Preparing… 40%".
       list: () => queue.list.pipe(Effect.flatMap(prep.annotate), Effect.flatMap(keys.annotate)),
       events: () => Effect.succeed(session.watch),
-      enqueue: ({ payload }) => Effect.andThen(checkKey(payload.keyShift), queue.enqueue(payload)),
+      // A party guest may only have a few songs waiting at once.
+      enqueue: ({ payload }) =>
+        party.limitWaiting(queue.list, Effect.andThen(checkKey(payload.keyShift), queue.enqueue(payload))),
       next: () => queue.next,
       remove: ({ params }) => queue.remove(params.id),
       move: ({ params, payload }) => queue.move(params.id, payload.before),
@@ -123,7 +128,8 @@ const AllHandlers = Layer.mergeAll(
   SessionHandlers,
   LyricsHandlers,
   KaraokeHandlers,
-  ScoresHandlers
+  ScoresHandlers,
+  PartyHandlers
 ).pipe(Layer.provide(Session.layer))
 
 /** No-network, in-memory lyrics stub for tests that don't exercise `/lyrics`. */
@@ -133,21 +139,26 @@ const LyricsStub = TimedLyricsMemory.pipe(
 
 /**
  * Every group's handlers, backed by an in-memory Queue and score book,
- * no-network lyrics stub and no vocal separation, requiring a `Catalog` layer so tests can
- * supply an in-memory catalog directly.
+ * no-network lyrics stub, no vocal separation and no party code, requiring a
+ * `Catalog` layer so tests can supply an in-memory catalog directly.
  */
-export const ApiHandlers = Layer.mergeAll(
-  SystemHandlers,
-  SongsHandlers,
-  Layer.mergeAll(QueueHandlers, SessionHandlers, ScoresHandlers).pipe(Layer.provide(Session.layer)),
-  LyricsHandlers.pipe(Layer.provide(LyricsStub)),
-  KaraokeHandlers
-).pipe(
-  Layer.provide(Queue.layerMemory),
-  Layer.provide(KaraokePrep.layerNone),
-  Layer.provide(KeyShifts.layerNone),
-  Layer.provide(ScoreBook.layer.pipe(Layer.provide(Database.layerMemory)))
-)
+const handlersWith = (party: Layer.Layer<Party>) =>
+  Layer.mergeAll(
+    SystemHandlers,
+    SongsHandlers,
+    Layer.mergeAll(QueueHandlers, SessionHandlers, ScoresHandlers).pipe(Layer.provide(Session.layer)),
+    LyricsHandlers.pipe(Layer.provide(LyricsStub)),
+    KaraokeHandlers,
+    PartyHandlers
+  ).pipe(
+    Layer.provide(party),
+    Layer.provide(Queue.layerMemory),
+    Layer.provide(KaraokePrep.layerNone),
+    Layer.provide(KeyShifts.layerNone),
+    Layer.provide(ScoreBook.layer.pipe(Layer.provide(Database.layerMemory)))
+  )
+
+export const ApiHandlers = handlersWith(Party.layerOff)
 
 /**
  * The HttpApi routes alone, backed by the in-memory catalog, without docs or
@@ -157,6 +168,18 @@ export const ApiRoutes = HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json
   Layer.provide(ApiHandlers),
   Layer.provide(Catalog.layerMemory)
 )
+
+/**
+ * `ApiRoutes` behind the party code gate with `code`, plus `/join`, for
+ * tests. The gate is global, so routes merged next to it are gated too.
+ */
+export const PartyApiRoutes = (code: string) => {
+  const party = Party.layerCode(code)
+  return Layer.mergeAll(
+    HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }).pipe(Layer.provide(handlersWith(party))),
+    PartyRoutes
+  ).pipe(Layer.provide(party), Layer.provide(Catalog.layerMemory))
+}
 
 /** Real lyrics service: SQLite cache in `KARAOKE_DATA_DIR`, backed by LRCLIB over fetch. */
 const LyricsLive = TimedLyricsLive.pipe(Layer.provide(Lrclib.layer), Layer.provide(FetchHttpClient.layer))
@@ -195,9 +218,11 @@ const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(Layer.p
  * Full server routes. Shares one SQLite-backed `Queue` and `ScoreBook` (in `KARAOKE_DATA_DIR`),
  * one `KaraokePrep` and one lyrics cache across the HTTP handlers (and their
  * one `Session`), `QueuePrefetchLive` and vocal separation; requires
- * `Catalog` and Node services.
+ * `Catalog` and Node services. With `KARAOKE_PARTY_CODE` set, the party code
+ * gate guards every route, the web app's too (party/routes.ts).
  */
-export const Routes = Layer.mergeAll(ServerApiRoutes, DocsRoute, AudioServing).pipe(
+export const Routes = Layer.mergeAll(ServerApiRoutes, DocsRoute, AudioServing, PartyRoutes).pipe(
+  Layer.provide(Party.layer),
   Layer.provide(AudioLive),
   Layer.provide(LyricsLive),
   Layer.provide(Layer.mergeAll(Queue.layerSqlite, ScoreBook.layer)),

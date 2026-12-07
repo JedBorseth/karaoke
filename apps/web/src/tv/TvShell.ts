@@ -11,7 +11,6 @@ import {
 } from "@karaoke/api"
 import { Clock, Effect, Layer, Schema, Stream } from "effect"
 import { AsyncResult } from "effect/reactivity"
-import { isLoopback } from "../domain/JoinUrl.ts"
 import { keyLabel } from "../domain/Key.ts"
 import { chartLines, type TimedLine, timedLines } from "../domain/LyricTiming.ts"
 import type { EngineStatus } from "../domain/Playback.ts"
@@ -19,17 +18,17 @@ import { type PrepLabel, prepLabel } from "../domain/Prep.ts"
 import { upNext } from "../domain/Session.ts"
 import { songByline } from "../domain/Song.ts"
 import { LiveQueue } from "../queries/LiveQueue.ts"
+import { PartyInfo } from "../queries/PartyInfo.ts"
 import { SongChart, type SongChartError } from "../queries/SongChart.ts"
 import { SongLyrics, type SongLyricsError } from "../queries/SongLyrics.ts"
-import { AppRoute } from "../routes.ts"
 import { KaraokeApi } from "../services/KaraokeApi.ts"
 import { MicInputFromEngine } from "./audio/AudioEngine.ts"
 import { AdjustAvOffset, PlaybackLive, PlaybackStatus, UnlockAudio } from "./audio/Playback.ts"
 import { FollowSongClock } from "./FollowSongClock.ts"
-import { QrCode } from "./QrCode.ts"
 import { cueDeps, cueFromDeps, cueOf, StageDirector, trackIdOf } from "./StagePlayback.ts"
 import { LiveScoring } from "./scoring/LiveScoring.ts"
 import { OpenScoringMics, RecordTakeScores, TvScoring } from "./scoring/TvScoring.ts"
+import { TvJoin } from "./TvJoin.ts"
 import { TvMicPanel } from "./TvMicPanel.ts"
 import { TvVisuals } from "./visuals/TvVisuals.ts"
 
@@ -294,29 +293,6 @@ const LyricsPanel = (
     )
 }
 
-const Join = (h: H, joinUrl: string) =>
-  h.aside
-    .attr("aria-label", "Join")
-    .class("flex w-[26rem] shrink-0 flex-col items-center gap-6 rounded-3xl bg-panel/80 p-8 text-center")
-    .children(
-      h.p.class("text-4xl font-black").children("Scan to sing"),
-      h.div
-        .class("w-full rounded-2xl bg-white p-3")
-        .children(QrCode(h, { text: joinUrl, label: `Join at ${joinUrl}` })),
-      h.p.class("text-2xl font-semibold break-all text-white/80").children(joinUrl.replace(/^https?:\/\//, "")),
-      isLoopback(joinUrl) &&
-        h.p
-          .attr("role", "alert")
-          .class("rounded-xl bg-red-500/20 p-3 text-lg text-red-200")
-          .children("Phones can't open localhost. Load this page as /tv?join=http://<this machine's LAN IP>:<port>"),
-      h.a
-        .attr("href", AppRoute.TvMics.href())
-        .class(
-          "mt-auto cursor-auto text-sm font-medium text-white/40 underline-offset-4 transition hover:text-white/80 hover:underline"
-        )
-        .children("Mic settings")
-    )
-
 /** The current song's cover colors behind everything (visuals/). */
 const Visuals = (h: H, current: QueueEntry | undefined) =>
   TvVisuals(h, {
@@ -445,7 +421,7 @@ export const TvShellNoDeps = Html.component({
           .class("mt-auto")
           .children(LyricsPanel(h, { entry: current, lyrics: h.queries.lyrics, chart: h.queries.chart, status }))
       ),
-      Join(h, h.props.joinUrl),
+      TvJoin(h, { props: { joinUrl: h.props.joinUrl } }),
       TvMicPanel(h, {}),
       model.showingOffset &&
         status !== undefined &&
@@ -472,6 +448,7 @@ export const TvShell = TvShellNoDeps.pipe(
   Component.provide(
     Layer.mergeAll(
       LiveQueue.layer,
+      PartyInfo.layer,
       SongLyrics.layer,
       SongChart.layer,
       SendPlayerReport.layer,

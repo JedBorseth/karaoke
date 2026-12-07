@@ -10,6 +10,7 @@ import { defaultMicSettings } from "../audio/MicSettings.ts"
 import { chartLines, timedLines } from "../domain/LyricTiming.ts"
 import type { EngineStatus, PlaybackState } from "../domain/Playback.ts"
 import { LiveQueue } from "../queries/LiveQueue.ts"
+import { PartyInfo } from "../queries/PartyInfo.ts"
 import { SongChart } from "../queries/SongChart.ts"
 import { SongLyrics } from "../queries/SongLyrics.ts"
 import { africa, believin, countingIn, entry, prayer, queueState, singing } from "../testing/fixtures.ts"
@@ -95,7 +96,7 @@ const africaChart: Chart = {
 const idleMount = FollowSongClock({ videoId: null, lines: [] })
 
 describe("TvShell", () => {
-  it.effect("shows who's singing, who's next, and how to join", () =>
+  it.effect("shows who's singing and who's next", () =>
     Effect.gen(function* () {
       const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
       s.expectMount(idleMount)
@@ -117,15 +118,9 @@ describe("TvShell", () => {
         .toHaveCount(2)
         .expect(Locator.inside(upNext, Locator.text("Josh")))
         .toExist()
-        .expect(HtmlLocator.role("img", { name: `Join at ${joinUrl}` }))
-        .toExist()
-        .expect(Locator.text("192.168.1.20:3000/"))
-        .toExist()
-        // A LAN address works for phones, so there's no warning.
+        // How to join is its own panel (TvJoin.test.ts).
         .expect(HtmlLocator.role("alert"))
         .toBeAbsent()
-        .expect(HtmlLocator.role("link", { name: "Mic settings" }))
-        .toHaveAttribute("href", "/tv/mics")
     })
   )
 
@@ -388,17 +383,6 @@ describe("TvShell", () => {
         .loadFailed("chart", "NotReady")
         // A sings; B to F are shown; G and H are summarized.
         .expect(Locator.inside(upNext, Locator.text("+2 more")))
-        .toExist()
-    })
-  )
-
-  it.effect("warns when phones can't reach the join URL", () =>
-    Effect.gen(function* () {
-      const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl: "http://localhost:5173/" })
-      s.expectMount(idleMount)
-        .loaded("playback", idle)
-        .loaded("queue", queueState([]))
-        .expect(HtmlLocator.role("alert"))
         .toExist()
     })
   )
@@ -674,6 +658,7 @@ describe("TvShell MicInput wiring from AudioEngine", () => {
           Layer.merge(OpenScoringMics.toLayer(() => Effect.never)),
           Layer.merge(RecordTakeScores.toLayer(() => Effect.never)),
           Layer.merge(LiveQueue.toLayer(() => Stream.make(queueState([])))),
+          Layer.merge(PartyInfo.toLayer(() => Effect.fail("offline"))),
           Layer.merge(SongLyrics.toLayer(() => Effect.fail("NotFound" as const))),
           Layer.merge(SongChart.toLayer(() => Effect.fail("NotReady" as const))),
           Layer.merge(SendPlayerReport.toLayer(() => Effect.void)),
