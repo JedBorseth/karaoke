@@ -27,7 +27,9 @@ import { MicInputFromEngine } from "./audio/AudioEngine.ts"
 import { AdjustAvOffset, PlaybackLive, PlaybackStatus, UnlockAudio } from "./audio/Playback.ts"
 import { FollowSongClock } from "./FollowSongClock.ts"
 import { QrCode } from "./QrCode.ts"
-import { cueDeps, cueFromDeps, cueOf, StageDirector } from "./StagePlayback.ts"
+import { cueDeps, cueFromDeps, cueOf, StageDirector, trackIdOf } from "./StagePlayback.ts"
+import { LiveScoring } from "./scoring/LiveScoring.ts"
+import { OpenScoringMics, RecordTakeScores, TvScoring } from "./scoring/TvScoring.ts"
 import { TvMicPanel } from "./TvMicPanel.ts"
 import { TvVisuals } from "./visuals/TvVisuals.ts"
 
@@ -321,6 +323,21 @@ const Visuals = (h: H, current: QueueEntry | undefined) =>
     props: { cover: current?.song.artworkUrl ?? null, seed: current === undefined ? "stage" : current.id }
   })
 
+/**
+ * The key the song on stage plays in, in semitones from its own, for the
+ * melody it is scored against: the key the engine reports it really plays
+ * in (the asked-for key may not be there), else the key it was asked for.
+ */
+export const scoringKeyShift = (status: EngineStatus | undefined, stage: Stage): number => {
+  if (stage._tag === "Idle") return 0
+  const playback = status?.playback
+  return playback !== undefined &&
+    (playback._tag === "Playing" || playback._tag === "Paused") &&
+    playback.trackId === trackIdOf(stage.entry.id, stage.take)
+    ? playback.keyShift
+    : stage.entry.keyShift
+}
+
 /** The entry on stage, once the live state has arrived. */
 const onStageOf = (result: AsyncResult.AsyncResult<QueueState, never>): QueueEntry | undefined =>
   AsyncResult.isSuccess(result) ? onStage(result.value.session.stage) : undefined
@@ -416,7 +433,13 @@ export const TvShellNoDeps = Html.component({
           onFailure: () =>
             h.p.attr("role", "alert").class("text-5xl text-red-200").children("Lost the karaoke server. Retrying…"),
           onSuccess: ({ value: state }) =>
-            h.div.class("flex flex-col gap-10").children(NowSinging(h, state, model.now), UpNext(h, upNext(state)))
+            h.div.class("flex flex-col gap-10").children(
+              NowSinging(h, state, model.now),
+              TvScoring(h, {
+                props: { stage: state.session.stage, keyShift: scoringKeyShift(status, state.session.stage) }
+              }),
+              UpNext(h, upNext(state))
+            )
         }),
         h.div
           .class("mt-auto")
@@ -436,19 +459,28 @@ export const TvShellNoDeps = Html.component({
 
 /**
  * Shared TV audio layer: one `AudioEngine` driving playback status,
- * `StageDirector`, and `MicInput` (wired via `AudioOutputFromEngine` into the
- * engine's `master` bus alongside, not through, the `music` bus's loudness gain).
+ * `StageDirector`, `MicInput` (wired via `AudioOutputFromEngine` into the
+ * engine's `master` bus alongside, not through, the `music` bus's loudness
+ * gain), and the live scoring that listens to its mics.
  */
-export const tvAudioLayer = Layer.mergeAll(StageDirector.layerAudioEngine, MicInputFromEngine).pipe(
+export const tvAudioLayer = LiveScoring.layer.pipe(
+  Layer.provideMerge(Layer.mergeAll(StageDirector.layerAudioEngine, MicInputFromEngine)),
   Layer.provideMerge(PlaybackLive)
 )
 
 export const TvShell = TvShellNoDeps.pipe(
   Component.provide(
-    Layer.mergeAll(LiveQueue.layer, SongLyrics.layer, SongChart.layer, SendPlayerReport.layer).pipe(
+    Layer.mergeAll(
+      LiveQueue.layer,
+      SongLyrics.layer,
+      SongChart.layer,
+      SendPlayerReport.layer,
+      OpenScoringMics.layer,
+      RecordTakeScores.layer
+    ).pipe(
       Layer.provide(KaraokeApi.layerHttp),
-      // One AudioEngine for playback status, the stage's director, and live mics.
-      Layer.merge(tvAudioLayer)
+      // One AudioEngine for playback status, the stage's director, live mics and scoring.
+      Layer.provideMerge(tvAudioLayer)
     )
   )
 )

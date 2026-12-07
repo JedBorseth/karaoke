@@ -23,6 +23,7 @@ import {
   type OutputClock,
   observeOutput,
   pauseAt,
+  playingSongSecondsAt,
   startAt,
   stopped,
   type Transport
@@ -36,6 +37,13 @@ export interface SongPosition {
   readonly seconds: number
   readonly durationSeconds: number
   readonly playing: boolean
+}
+
+/** The song the engine renders at one AudioContext time. */
+export interface RenderedSong {
+  readonly trackId: string
+  readonly videoId: SongId
+  readonly seconds: number
 }
 
 /**
@@ -92,6 +100,13 @@ export class AudioEngine extends Context.Service<
      * frame loops.
      */
     readonly positionAt: (performanceNow: number) => SongPosition | undefined
+    /**
+     * What the engine renders at AudioContext time `contextTime` (before any
+     * output latency or A/V offset), while the song plays: `undefined` when
+     * paused, stopped, or before the start. Synchronous, for placing the
+     * mics' pitch frames on the song.
+     */
+    readonly renderedAt: (contextTime: number) => RenderedSong | undefined
     /** The audio graph, for other sources to join. `None` where the browser has no Web Audio. */
     readonly graph: Option.Option<AudioGraph>
   }
@@ -395,6 +410,13 @@ const makeBrowser = Effect.gen(function* () {
             playing: transport._tag === "Running"
           }
     },
+    renderedAt: (contextTime) => {
+      const loaded = track
+      const seconds = loaded === undefined ? undefined : playingSongSecondsAt(transport, contextTime)
+      return loaded === undefined || seconds === undefined
+        ? undefined
+        : { trackId: loaded.trackId, videoId: loaded.videoId, seconds }
+    },
     graph: Option.some({ context, master, music })
   })
 })
@@ -430,6 +452,7 @@ const makeUnavailable = Effect.gen(function* () {
         return store.set(avOffsetKey, String(status.avOffsetMs)).pipe(Effect.ignore)
       }),
     positionAt: () => undefined,
+    renderedAt: () => undefined,
     graph: Option.none()
   })
 })

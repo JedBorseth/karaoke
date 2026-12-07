@@ -7,15 +7,19 @@ import {
   loadMicMonitoringFromLocalStorage,
   loadMicSettingsFromLocalStorage,
   type MicSettings,
+  micLatencyKey,
   micMonitoringKey,
   micSettingsKey,
+  parseMicLatency,
   parseMicMonitoring,
   parseMicSettings,
+  persistMicLatency,
   persistMicMonitoring,
   persistMicSettings,
   saveMicMonitoringToLocalStorage,
   saveMicSettingsToLocalStorage,
   serializeMicSettings,
+  storedMicLatency,
   storedMicMonitoring,
   storedMicSettings
 } from "./MicSettings.ts"
@@ -135,6 +139,25 @@ describe("MicSettings", () => {
       assert.isTrue(yield* storedMicMonitoring)
       yield* persistMicMonitoring(false)
       assert.isFalse(yield* storedMicMonitoring)
+    }).pipe(Effect.provide(KeyValueStore.layerMemory))
+  )
+
+  it("reads back a measured mic round trip, and nothing it can't trust", () => {
+    assert.strictEqual(parseMicLatency("42.5"), 42.5)
+    assert.strictEqual(parseMicLatency("0"), 0)
+    assert.isNull(parseMicLatency(null))
+    assert.isNull(parseMicLatency("-3"))
+    assert.isNull(parseMicLatency("1500"))
+    assert.isNull(parseMicLatency("fast"))
+  })
+
+  it.effect("remembers the measured round trip for scoring", () =>
+    Effect.gen(function* () {
+      assert.isNull(yield* storedMicLatency)
+      yield* persistMicLatency(23.456)
+      const store = yield* KeyValueStore.KeyValueStore
+      assert.strictEqual(yield* store.get(micLatencyKey), "23.5")
+      assert.strictEqual(yield* storedMicLatency, 23.5)
     }).pipe(Effect.provide(KeyValueStore.layerMemory))
   )
 })

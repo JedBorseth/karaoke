@@ -8,6 +8,7 @@ import {
   type OutputClock,
   observeOutput,
   pauseAt,
+  playingSongSecondsAt,
   songSecondsAt,
   startAt,
   stopped
@@ -111,6 +112,16 @@ describe("Transport", () => {
     assert.strictEqual(pauseAt(paused, 50), paused)
     const resumed = startAt(100, 42.5, 240, 0.05)
     assert.closeTo(songSecondsAt(resumed, 101.05) ?? Number.NaN, 43.5, 1e-9)
+  })
+
+  it("says which song second plays at a moment only while the song is playing", () => {
+    const running = startAt(10, 30, 240, 0.05)
+    assert.strictEqual(playingSongSecondsAt(stopped, 12), undefined)
+    assert.strictEqual(playingSongSecondsAt(pauseAt(running, 31), 12), undefined)
+    // Before the source starts, and after the song ends, nothing plays.
+    assert.strictEqual(playingSongSecondsAt(running, 10), undefined)
+    assert.closeTo(playingSongSecondsAt(running, 12.05) ?? Number.NaN, 32, 1e-9)
+    assert.strictEqual(playingSongSecondsAt(running, 1000), undefined)
   })
 
   it("holds the lyrics back by the A/V offset", () => {

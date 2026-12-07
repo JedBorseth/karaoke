@@ -1,6 +1,7 @@
 import { Command, Component, Head, UiSchema } from "@effect/ui"
 import { Html } from "@effect/ui/html"
 import {
+  type HighScores as HighScoresState,
   KeyShift,
   type QueueEntry,
   QueueEntryId,
@@ -18,6 +19,7 @@ import { type PrepLabel, prepLabel } from "../domain/Prep.ts"
 import { sameSinger } from "../domain/Queue.ts"
 import { describeStatus, singerStatus, upNext } from "../domain/Session.ts"
 import { songByline } from "../domain/Song.ts"
+import { HighScores } from "../queries/HighScores.ts"
 import { LiveQueue } from "../queries/LiveQueue.ts"
 import { SearchSongs } from "../queries/SearchSongs.ts"
 import { KaraokeApi, type StageControl } from "../services/KaraokeApi.ts"
@@ -218,7 +220,8 @@ const PhonePageDef = Html.component({
   message: PhonePageMessage,
   queries: {
     songs: { query: SearchSongs, debounce: "250 millis", args: ({ model }) => ({ search: model.search }) },
-    queue: { query: LiveQueue, args: () => ({}) }
+    queue: { query: LiveQueue, args: () => ({}) },
+    scores: { query: HighScores, args: () => ({}) }
   }
 })
 
@@ -405,6 +408,39 @@ const NowSinging = (h: Html.H<PhonePageMessage>, stage: Stage, singer: string, b
 const sectionTitle = (h: Html.H<PhonePageMessage>, id: string, text: string) =>
   h.h2.attr("id", id).class("mb-3 text-sm font-bold tracking-widest text-white/50 uppercase").children(text)
 
+/** The score book's best takes, the singer's own picked out. */
+const HighScoresList = (h: Html.H<PhonePageMessage>, scores: HighScoresState, singer: string) =>
+  scores.top.length === 0
+    ? h.p.class("text-white/60").children("No scores yet. Sing a song to the end to get on the board!")
+    : h.ol
+        .attr("aria-label", "High scores")
+        .class("flex flex-col gap-2")
+        .children(
+          scores.top.map((take, index) =>
+            h.li
+              .key(`${take.entryId}/${take.take}`)
+              .class(
+                "flex items-center gap-3 rounded-2xl border px-4 py-3",
+                sameSinger(take.singer, singer) ? "border-spot/60 bg-spot/10" : "border-line bg-panel"
+              )
+              .children(
+                h.span.class("w-6 shrink-0 text-right font-black text-white/40").children(String(index + 1)),
+                h.div
+                  .class("min-w-0 flex-1")
+                  .children(
+                    h.p.class("truncate font-bold").children(take.singer),
+                    h.p.class("truncate text-sm text-white/60").children(take.song.title)
+                  ),
+                h.div
+                  .class("shrink-0 text-right")
+                  .children(
+                    h.p.class("font-black text-spot tabular-nums").children(take.score.toLocaleString("en-US")),
+                    h.p.class("text-xs text-white/50").children(take.word)
+                  )
+              )
+          )
+        )
+
 const liveState = (result: AsyncResult.AsyncResult<QueueState, unknown>) =>
   AsyncResult.isSuccess(result) ? result.value : undefined
 
@@ -504,6 +540,15 @@ const phonePageView = PhonePageDef.view((h, model) => {
                     )
                   )
           })()
+    ),
+
+    h.section.attr("aria-labelledby", "scores-heading").children(
+      sectionTitle(h, "scores-heading", "High scores"),
+      AsyncResult.match(h.queries.scores, {
+        onInitial: () => h.p.class("text-white/60").children("Connecting…"),
+        onFailure: () => h.p.class("text-white/60").children("Connecting…"),
+        onSuccess: ({ value }) => HighScoresList(h, value, model.singer)
+      })
     )
   )
 })
@@ -567,6 +612,7 @@ export const PhonePage = PhonePageNoDeps.pipe(
     Layer.mergeAll(
       SearchSongs.layer,
       LiveQueue.layer,
+      HighScores.layer,
       EnqueueSong.layer,
       ControlStage.layer,
       MoveQueueEntry.layer,

@@ -18,6 +18,8 @@ import { KaraokePrep, KaraokePrepLive } from "./karaoke/service.ts"
 import { Lrclib, queryOf } from "./lyrics/lrclib.ts"
 import { TimedLyrics, TimedLyricsLive, TimedLyricsMemory } from "./lyrics/service.ts"
 import { Queue } from "./Queue.ts"
+import { ScoresHandlers } from "./scores/routes.ts"
+import { ScoreBook } from "./scores/ScoreBook.ts"
 import { Session } from "./session/Session.ts"
 
 const SystemHandlers = HttpApiBuilder.group(Api, "system", (handlers) => handlers.handle("health", () => Effect.void))
@@ -120,7 +122,8 @@ const AllHandlers = Layer.mergeAll(
   QueueHandlers,
   SessionHandlers,
   LyricsHandlers,
-  KaraokeHandlers
+  KaraokeHandlers,
+  ScoresHandlers
 ).pipe(Layer.provide(Session.layer))
 
 /** No-network, in-memory lyrics stub for tests that don't exercise `/lyrics`. */
@@ -129,17 +132,22 @@ const LyricsStub = TimedLyricsMemory.pipe(
 )
 
 /**
- * Every group's handlers, backed by an in-memory Queue, no-network lyrics
- * stub and no vocal separation, requiring a `Catalog` layer so tests can
+ * Every group's handlers, backed by an in-memory Queue and score book,
+ * no-network lyrics stub and no vocal separation, requiring a `Catalog` layer so tests can
  * supply an in-memory catalog directly.
  */
 export const ApiHandlers = Layer.mergeAll(
   SystemHandlers,
   SongsHandlers,
-  Layer.mergeAll(QueueHandlers, SessionHandlers).pipe(Layer.provide(Session.layer)),
+  Layer.mergeAll(QueueHandlers, SessionHandlers, ScoresHandlers).pipe(Layer.provide(Session.layer)),
   LyricsHandlers.pipe(Layer.provide(LyricsStub)),
   KaraokeHandlers
-).pipe(Layer.provide(Queue.layerMemory), Layer.provide(KaraokePrep.layerNone), Layer.provide(KeyShifts.layerNone))
+).pipe(
+  Layer.provide(Queue.layerMemory),
+  Layer.provide(KaraokePrep.layerNone),
+  Layer.provide(KeyShifts.layerNone),
+  Layer.provide(ScoreBook.layer.pipe(Layer.provide(Database.layerMemory)))
+)
 
 /**
  * The HttpApi routes alone, backed by the in-memory catalog, without docs or
@@ -184,7 +192,7 @@ const AudioLive = PrefetcherLive.pipe(
 const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(Layer.provide(Loudness.layer))
 
 /**
- * Full server routes. Shares one SQLite-backed `Queue` (in `KARAOKE_DATA_DIR`),
+ * Full server routes. Shares one SQLite-backed `Queue` and `ScoreBook` (in `KARAOKE_DATA_DIR`),
  * one `KaraokePrep` and one lyrics cache across the HTTP handlers (and their
  * one `Session`), `QueuePrefetchLive` and vocal separation; requires
  * `Catalog` and Node services.
@@ -192,6 +200,6 @@ const AudioServing = Layer.mergeAll(AudioRoutes, QueuePrefetchLive).pipe(Layer.p
 export const Routes = Layer.mergeAll(ServerApiRoutes, DocsRoute, AudioServing).pipe(
   Layer.provide(AudioLive),
   Layer.provide(LyricsLive),
-  Layer.provide(Queue.layerSqlite),
+  Layer.provide(Layer.mergeAll(Queue.layerSqlite, ScoreBook.layer)),
   Layer.provide(Database.layer)
 )

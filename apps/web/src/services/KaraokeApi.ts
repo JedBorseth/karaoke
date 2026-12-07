@@ -3,6 +3,7 @@ import {
   type Chart,
   type Enqueue,
   type EntryOnStage,
+  type HighScores,
   type KaraokeTrackNotReady,
   type KeyChangeUnavailable,
   type Lyrics,
@@ -14,10 +15,13 @@ import {
   type QueueEntryId,
   type QueueEntryNotFound,
   type QueueState,
+  type RecordedTake,
   type SessionState,
   type Song,
   type SongId,
-  type SongNotFound
+  type SongNotFound,
+  type TakeNotFinished,
+  type TakeScores
 } from "@karaoke/api"
 import { Clock, Context, Data, Effect, Layer, Schedule, Stream } from "effect"
 import { HttpApiClient } from "effect/http-api"
@@ -66,8 +70,15 @@ export class KaraokeApi extends Context.Service<
     readonly reportPlayback: (report: PlayerReport) => Effect.Effect<void, ApiUnavailable>
     /** A catalog song's timed lyrics. */
     readonly lyrics: (videoId: SongId) => Effect.Effect<Lyrics, LyricsNotFound | SongNotFound | ApiUnavailable>
-    /** A song's melody and word timing, once its karaoke track is ready. */
-    readonly chart: (videoId: SongId) => Effect.Effect<Chart, KaraokeTrackNotReady | ApiUnavailable>
+    /**
+     * A song's melody and word timing, once its karaoke track is ready, its
+     * notes moved by `keyShift` semitones (default 0).
+     */
+    readonly chart: (videoId: SongId, keyShift?: number) => Effect.Effect<Chart, KaraokeTrackNotReady | ApiUnavailable>
+    /** Keeps a take's scores in the score book, once its results show. */
+    readonly recordScores: (scores: TakeScores) => Effect.Effect<RecordedTake, TakeNotFinished | ApiUnavailable>
+    /** The high scores on connect and after every take kept. Reconnects on its own. */
+    readonly scoreChanges: Stream.Stream<HighScores>
   }
 >()("karaoke/KaraokeApi") {
   /**
@@ -131,7 +142,23 @@ export class KaraokeApi extends Context.Service<
               ...transport
             })
           ),
-        chart: (videoId) => client.karaoke.chart({ params: { videoId }, query: {} }).pipe(Effect.catchTags(transport))
+        chart: (videoId, keyShift = 0) =>
+          client.karaoke
+            .chart({ params: { videoId }, query: keyShift === 0 ? {} : { keyShift } })
+            .pipe(Effect.catchTags(transport)),
+        recordScores: (payload) =>
+          client.scores.record({ payload }).pipe(
+            Effect.retry({
+              times: 2,
+              schedule: Schedule.exponential("200 millis"),
+              while: (e) => e._tag !== "TakeNotFinished"
+            }),
+            Effect.catchTags(transport)
+          ),
+        scoreChanges: Stream.unwrap(client.scores.events()).pipe(
+          Stream.retry(Schedule.min([Schedule.exponential("250 millis"), Schedule.spaced("5 seconds")])),
+          Stream.orDie
+        )
       })
     })
   )

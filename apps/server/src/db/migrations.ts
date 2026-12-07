@@ -50,5 +50,26 @@ export const MIGRATIONS: ReadonlyArray<Migration> = [
       ALTER TABLE queue_entries ADD COLUMN key_shift INTEGER NOT NULL DEFAULT 0;
       ALTER TABLE queue_sung ADD COLUMN key_shift INTEGER NOT NULL DEFAULT 0;
     `
+  },
+  {
+    name: "scores: every take sung to its end, with its score",
+    sql: `
+      CREATE TABLE scores_takes (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        entry_id TEXT NOT NULL,
+        take INTEGER NOT NULL,
+        singer TEXT NOT NULL,
+        singer_key TEXT NOT NULL,
+        video_id TEXT NOT NULL,
+        song TEXT NOT NULL,
+        score INTEGER NOT NULL,
+        parts TEXT NOT NULL,
+        sung_at INTEGER NOT NULL,
+        UNIQUE (entry_id, take)
+      ) STRICT;
+      CREATE INDEX scores_takes_by_score ON scores_takes (score DESC, seq);
+      CREATE INDEX scores_takes_by_song ON scores_takes (video_id, score DESC, seq);
+      CREATE INDEX scores_takes_by_singer ON scores_takes (video_id, singer_key, score);
+    `
   }
 ]

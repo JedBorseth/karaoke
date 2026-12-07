@@ -6,7 +6,9 @@ import {
   SessionState,
   Song,
   SongId,
-  type Stage
+  type Stage,
+  scoreWord,
+  TakeScore
 } from "@karaoke/api"
 import { DateTime } from "effect"
 
@@ -51,3 +53,16 @@ export const singing = (entries: ReadonlyArray<QueueEntry>, seconds = 0, paused 
   if (first === undefined) throw new Error("Nobody to sing")
   return queueState(entries, { _tag: "Singing", entry: first, take: 1, position: { seconds, at: 0, paused } })
 }
+
+/** A take the score book kept: `singer` sang `forSong` on mic 1 for `score`. */
+export const takeScore = (entryId: string, singer: string, forSong: Song, score: number, take = 1) =>
+  new TakeScore({
+    entryId: QueueEntryId.make(entryId),
+    take,
+    singer,
+    song: forSong,
+    score,
+    word: scoreWord(score),
+    parts: [{ mic: 1, score, perfectLines: 2, lines: 10 }],
+    sungAt: DateTime.makeUnsafe("2026-12-06T21:00:00Z")
+  })

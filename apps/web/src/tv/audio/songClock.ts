@@ -157,3 +157,15 @@ export const heardSongSeconds = (
   const seconds = songSecondsAt(transport, audibleContextTime)
   return seconds === undefined ? undefined : Math.max(0, seconds - avOffsetMs / 1000)
 }
+
+/**
+ * The second of the song rendered at context time `contextTime` while it
+ * plays: `undefined` when nothing is loaded, it is paused, or the time is
+ * before its scheduled start or after its end. For placing what the mics
+ * hear on the song, where only time the song really played counts.
+ */
+export const playingSongSecondsAt = (transport: Transport, contextTime: number): number | undefined => {
+  if (transport._tag !== "Running" || contextTime < transport.startContextTime) return undefined
+  const seconds = transport.startSongSeconds + (contextTime - transport.startContextTime)
+  return seconds <= transport.durationSeconds ? seconds : undefined
+}

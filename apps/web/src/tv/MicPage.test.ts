@@ -8,8 +8,10 @@ import { classifyLatency } from "../audio/latency.ts"
 import { type AudioLatencyInfo, type LoopbackTestResult, type MicDevice, MicInput } from "../audio/MicInput.ts"
 import {
   defaultMicSettings,
+  micLatencyKey,
   micMonitoringKey,
   micSettingsKey,
+  parseMicLatency,
   parseMicMonitoring,
   parseMicSettings
 } from "../audio/MicSettings.ts"
@@ -268,6 +270,8 @@ describe("MicPage (HtmlPlay with persistence)", () => {
         assert.strictEqual(persisted.mic1DeviceId, "dev-scarlett")
         assert.strictEqual(persisted.reverbAmount, 0.4)
         assert.isTrue(parseMicMonitoring(yield* store.get(micMonitoringKey)))
+        // The measured round trip is kept for live scoring on /tv.
+        assert.strictEqual(parseMicLatency(yield* store.get(micLatencyKey)), 15.4)
 
         // Turning monitoring back off updates the shared monitoring preference for /tv.
         yield* play.click(HtmlLocator.role("switch", { name: "Live monitoring" }))
