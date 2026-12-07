@@ -12,6 +12,7 @@ import { makeKaraokeCache } from "../src/karaoke/cache.ts"
 import {
   chartFor,
   chartOf,
+  fitNotesToWords,
   fixOctaveSlips,
   fixStrays,
   lineNotes,
@@ -31,7 +32,7 @@ import {
   makeChartStore,
   PITCH_FILE
 } from "../src/karaoke/charts.ts"
-import { type PitchTrack, pitchTrack, pitchTrackText } from "../src/karaoke/track.ts"
+import { PITCH_TRACKER, type PitchTrack, pitchTrack, pitchTrackOf, pitchTrackText } from "../src/karaoke/track.ts"
 import { MATCHER_VERSION } from "../src/lyrics/lrclib.ts"
 
 const RATE = 44_100
@@ -155,6 +156,72 @@ describe("the melody's notes", () => {
     assert.closeTo(tuningOf([note(0, 1, 60.2), note(1, 2, 64.2)]), 0.2, 1e-5)
     assert.closeTo(tuningOf([note(0, 1, 59.6), note(1, 2, 61.6)]), -0.4, 1e-5)
     assert.strictEqual(tuningOf([]), 0)
+  })
+})
+
+describe("fitting the notes to the words", () => {
+  /** A track at 100 frames a second: each `[midi, seconds, rms]` a stretch, NaN unvoiced. */
+  const trackOf = (parts: ReadonlyArray<readonly [number, number, number]>): PitchTrack => {
+    const midi: Array<number> = []
+    const rms: Array<number> = []
+    for (const [pitch, seconds, level] of parts) {
+      for (let t = 0; t < Math.round(seconds * 100); t++) {
+        midi.push(pitch)
+        rms.push(level)
+      }
+    }
+    return { frameRate: 100, midi: Float32Array.from(midi), rms: Float32Array.from(rms) }
+  }
+  const word = (startSeconds: number, endSeconds: number) => ({ startSeconds, endSeconds })
+
+  it("cuts a note sung across two words where the second's consonant is quietest", () => {
+    // "la la" on one pitch: one note, the voice dipping at 1.02 s.
+    const track = trackOf([
+      [Number.NaN, 0.5, 0],
+      [60, 0.52, 0.2],
+      [60, 0.01, 0.05],
+      [60, 0.47, 0.2]
+    ])
+    const fitted = fitNotesToWords([note(0.5, 1.5, 60)], [word(0.5, 1), word(1, 1.5)], track)
+    assert.strictEqual(fitted.length, 2)
+    assert.closeTo(fitted[0]?.endSeconds ?? 0, 1.02, 1e-9)
+    assert.closeTo(fitted[1]?.startSeconds ?? 0, 1.02, 1e-9)
+    assert.deepStrictEqual(
+      fitted.map((found) => found.midi),
+      [60, 60]
+    )
+  })
+
+  it("leaves a note alone when a word starts near its start, or too near its end to cut", () => {
+    const track = trackOf([
+      [Number.NaN, 0.5, 0],
+      [60, 1, 0.2]
+    ])
+    const notes = [note(0.5, 1.5, 60)]
+    assert.deepStrictEqual(fitNotesToWords(notes, [word(0.55, 1.45)], track), notes)
+    assert.deepStrictEqual(fitNotesToWords(notes, [word(0.5, 1.45), word(1.45, 1.6)], track), notes)
+  })
+
+  it("gives a sung word without a note one, at the pitch it holds past its scoop", () => {
+    // A word the notes missed: a scoop up from 57, then 62 held.
+    const track = trackOf([
+      [Number.NaN, 1.04, 0],
+      [57, 0.04, 0.02],
+      [62, 0.3, 0.02],
+      [Number.NaN, 0.5, 0]
+    ])
+    const fitted = fitNotesToWords([note(0, 0.8, 60)], [word(0, 0.8), word(1, 1.6)], track)
+    assert.strictEqual(fitted.length, 2)
+    const added = fitted[1]
+    // It starts with the word: the voice came in a moment after.
+    assert.closeTo(added?.startSeconds ?? 0, 1, 1e-9)
+    assert.closeTo(added?.endSeconds ?? 0, 1.38, 1e-9)
+    assert.closeTo(added?.midi ?? 0, 62, 1e-9)
+  })
+
+  it("gives no note to a word with no voice under it", () => {
+    const track = trackOf([[Number.NaN, 2, 0]])
+    assert.deepStrictEqual(fitNotesToWords([], [word(0.5, 1)], track), [])
   })
 })
 
@@ -293,6 +360,10 @@ describe("the chart", () => {
     assert.strictEqual(up.videoId, videoId)
     assert.strictEqual(up.keyShift, 2)
     assert.deepStrictEqual(
+      up.notes.map((found) => Math.round(found.midi - 2)),
+      chart.notes.map((found) => Math.round(found.midi))
+    )
+    assert.includeMembers(
       up.notes.map((found) => Math.round(found.midi)),
       [59, 62, 66]
     )
@@ -409,6 +480,63 @@ describe("the kept chart", () => {
       assert.deepStrictEqual(yield* store.chart(videoId), full)
       assert.strictEqual(asked, 2)
       assert.deepStrictEqual(keptChart(kept, 5_000), full)
+    }).pipe(Effect.provide(NodeServices.layer))
+  )
+
+  it.effect("tracks an old track's pitch again before charting it, and charts the old one if that fails", () =>
+    Effect.gen(function* () {
+      const directory = yield* Effect.acquireRelease(
+        Effect.sync(() => mkdtempSync(join(tmpdir(), "karaoke-repitch-"))),
+        (dir) => Effect.sync(() => rmSync(dir, { recursive: true, force: true }))
+      )
+      const fs = yield* FileSystem.FileSystem
+      const path = yield* Path.Path
+      const cache = makeKaraokeCache(fs, path, directory, 1e9)
+      const song = sing([
+        [Number.NaN, 0.3],
+        [60, 0.6],
+        [Number.NaN, 0.3]
+      ])
+      const yin = pitchTrack(song.left, song.right, RATE)
+      const keepTrack = (videoId: string) =>
+        Effect.gen(function* () {
+          mkdirSync(cache.partFolder(videoId))
+          writeFileSync(join(cache.partFolder(videoId), PITCH_FILE), pitchTrackText(yin))
+          yield* cache.keep(videoId, 1, "cpu")
+        })
+      const repitched: Array<string> = []
+      const store = makeChartStore(
+        cache,
+        () => Effect.succeed(Option.none()),
+        () => 5_000,
+        (videoId) =>
+          Effect.suspend(() => {
+            repitched.push(videoId)
+            if (videoId === "brokenTrack") return Effect.fail("no model")
+            // The new tracker hears the note a fifth up, so the chart shows which track it came from.
+            const heard: PitchTrack = { ...yin, midi: yin.midi.map((midi) => midi + 7), tracker: PITCH_TRACKER }
+            return Effect.sync(() => writeFileSync(join(directory, videoId, PITCH_FILE), pitchTrackText(heard)))
+          })
+      )
+
+      yield* keepTrack("fJ9rUzIMcZQ")
+      const chart = yield* store.chart("fJ9rUzIMcZQ")
+      assert.deepStrictEqual(
+        Option.map(chart, (made) => made.notes.map((found) => Math.round(found.midi))),
+        Option.some([67])
+      )
+      const kept = pitchTrackOf(readFileSync(join(directory, "fJ9rUzIMcZQ", PITCH_FILE), "utf8"))
+      assert.strictEqual(Option.getOrNull(kept)?.tracker, PITCH_TRACKER)
+      // Kept: not tracked again.
+      yield* store.chart("fJ9rUzIMcZQ")
+      assert.deepStrictEqual(repitched, ["fJ9rUzIMcZQ"])
+
+      yield* keepTrack("brokenTrack")
+      const fallback = yield* store.chart("brokenTrack")
+      assert.deepStrictEqual(
+        Option.map(fallback, (made) => made.notes.map((found) => Math.round(found.midi))),
+        Option.some([60])
+      )
     }).pipe(Effect.provide(NodeServices.layer))
   )
 })

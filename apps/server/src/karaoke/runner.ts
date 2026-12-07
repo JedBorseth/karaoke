@@ -1,15 +1,15 @@
 // Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
 
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
-import { Cause, Effect, FileSystem, Schema } from "effect"
+import { Cause, Effect, FileSystem, Option, Schema } from "effect"
 import * as ort from "onnxruntime-node"
 import { decodeStereo, encodeAac, resampleMono } from "./ffmpeg.ts"
 import { ALIGN_SAMPLE_RATE, LABELS, LETTERS_FILE, lettersOf, lettersText } from "./letters.ts"
-import { errorMessage, makeRunModel, openSession, RunnerError, report } from "./onnx.ts"
+import { errorMessage, makeRunModel, openSession, RunnerError, report, swiftF0Of } from "./onnx.ts"
 import { type RunnerArgs, RunnerArgsJson } from "./runnerArgs.ts"
 import { SAMPLE_RATE, separateVocals } from "./separate.ts"
 import { makeStft } from "./stft.ts"
-import { pitchTrack, pitchTrackText } from "./track.ts"
+import { type PitchTrack, pitchTrack, pitchTrackText } from "./track.ts"
 
 /*
  * Separates one song's vocals, in a process of its own: the server starts
@@ -22,12 +22,14 @@ import { pitchTrack, pitchTrackText } from "./track.ts"
  * on the GPU when it is given one (falling back to the CPU if the GPU
  * can't); the instrumental is the song minus the vocals. Both are written
  * to the out dir as AAC (`instrumental.m4a`, `vocals.m4a`), with the
- * vocals' pitch track (`pitch.json`) and, when there is an alignment model,
- * the letters it hears in them (`letters.json`, for lining up the lyrics).
+ * vocals' pitch track (`pitch.json`: by SwiftF0 when there is a pitch model,
+ * else YIN) and, when there is an alignment model, the letters it hears in
+ * them (`letters.json`, for lining up the lyrics).
  * It reports on stderr, a line each: `device <cpu|cuda:n>` once the model
- * is loaded, `progress <done> <total>` after each chunk, and `unaligned
+ * is loaded, `progress <done> <total>` after each chunk, `unaligned
  * <reason>` when the letters couldn't be worked out (the track is still
- * made, its lyrics timed without them).
+ * made, its lyrics timed without them), and `unpitched <reason>` when the
+ * pitch model failed and YIN tracked the pitch instead.
  */
 
 const INSTRUMENTAL_BITRATE = "192k"
@@ -40,18 +42,17 @@ const decode = (args: RunnerArgs) => decodeStereo(args.ffmpeg, args.song, args.m
 const encode = (args: RunnerArgs, left: Float32Array, right: Float32Array, bitrate: string, path: string) =>
   encodeAac(args.ffmpeg, left, right, SAMPLE_RATE, bitrate, path)
 
-/** The vocals as 16 kHz mono, as the alignment model hears them. */
+/** The vocals as 16 kHz mono, as the alignment and pitch models hear them. */
 const resample = (args: RunnerArgs, left: Float32Array, right: Float32Array) =>
   resampleMono(args.ffmpeg, left, right, SAMPLE_RATE, ALIGN_SAMPLE_RATE)
 
 /**
  * Writes `letters.json`: the letters the alignment model hears in the
- * vocals, on the asked-for device, or the CPU when the GPU can't.
+ * vocals (16 kHz mono), on the asked-for device, or the CPU when the GPU can't.
  */
-const writeLetters = (args: RunnerArgs, alignModel: string, left: Float32Array, right: Float32Array) =>
+const writeLetters = (args: RunnerArgs, alignModel: string, audio: Float32Array) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
-    const audio = yield* resample(args, left, right)
     const session = yield* openSession(alignModel, "alignment model", args.device, args.threads)
     const letters = yield* Effect.tryPromise({
       try: () =>
@@ -89,13 +90,27 @@ const program = Effect.gen(function* () {
     catch: (cause) => new RunnerError({ message: `Separating failed: ${errorMessage(cause)}` })
   })
   yield* model.release
-  yield* fs.writeFileString(
-    `${args.outDir}/pitch.json`,
-    pitchTrackText(pitchTrack(vocals.left, vocals.right, SAMPLE_RATE))
+  // The vocals as 16 kHz mono, for both models (SwiftF0 reads the alignment model's rate).
+  const audio = yield* resample(args, vocals.left, vocals.right).pipe(
+    Effect.map(Option.some),
+    Effect.catch((error) =>
+      Effect.as(report(`unaligned ${error.message.split("\n")[0]?.slice(0, 300) ?? ""}`), Option.none())
+    )
   )
-  if (args.alignModel !== undefined) {
+  const yin = Effect.sync(() => pitchTrack(vocals.left, vocals.right, SAMPLE_RATE))
+  // YIN when SwiftF0 isn't there or fails: never a reason to lose the track.
+  const track: PitchTrack =
+    args.pitchModel === undefined || Option.isNone(audio)
+      ? yield* yin
+      : yield* swiftF0Of(args.pitchModel, audio.value, args.threads).pipe(
+          Effect.catch((error) =>
+            Effect.andThen(report(`unpitched ${error.message.split("\n")[0]?.slice(0, 300) ?? ""}`), yin)
+          )
+        )
+  yield* fs.writeFileString(`${args.outDir}/pitch.json`, pitchTrackText(track))
+  if (args.alignModel !== undefined && Option.isSome(audio)) {
     // Without the letters the lyrics are timed as before: never a reason to lose the track.
-    yield* writeLetters(args, args.alignModel, vocals.left, vocals.right).pipe(
+    yield* writeLetters(args, args.alignModel, audio.value).pipe(
       Effect.catch((error) => report(`unaligned ${error.message.split("\n")[0]?.slice(0, 300) ?? ""}`))
     )
   }

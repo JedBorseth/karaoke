@@ -1,5 +1,7 @@
 // Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
 
+import { createHash } from "node:crypto"
+import { dirname } from "node:path"
 import { Effect, type FileSystem, Schema } from "effect"
 
 /*
@@ -42,6 +44,20 @@ export const STEMS_MODEL = {
 export const BEATS_MODEL = {
   fileName: "beat-this-final0.onnx",
   bytes: 85_176_867
+} as const
+
+/**
+ * The pitch model: SwiftF0 (lars76/swift-f0, MIT), for the vocals' melody
+ * (`swiftF0.ts`). Small enough to fetch: the server downloads it into the
+ * models folder the first time it is needed, from the commit it was tested
+ * at, and checks its hash. Optional: without it, the runner tracks the
+ * pitch with YIN.
+ */
+export const PITCH_MODEL = {
+  fileName: "swift-f0.onnx",
+  bytes: 135_090,
+  sha256: "6385e8c2ebc3872e82c9ff5946228de44cd3be77a750ea53698b7dbfe94b0a22",
+  url: "https://raw.githubusercontent.com/lars76/swift-f0/d1ba77fe5331310b778ebe126b6cb3656d41d24f/swift_f0/model.onnx"
 } as const
 
 export class ModelMissing extends Schema.TaggedError<ModelMissing>()("ModelMissing", {
@@ -104,3 +120,52 @@ export const checkShowModels = (
   paths: { readonly stems: string; readonly beats: string }
 ): Effect.Effect<{ readonly stems: string; readonly beats: string }, ModelMissing> =>
   Effect.all({ stems: checkFile(fs, paths.stems, STEMS), beats: checkFile(fs, paths.beats, BEATS) })
+
+const PITCH: ModelSpec = {
+  name: "pitch model",
+  bytes: PITCH_MODEL.bytes,
+  script: `the server, which downloads it from ${PITCH_MODEL.url}`
+}
+
+/**
+ * The pitch model at `path`: there already, or downloaded there now (whole,
+ * and only when its hash is `sha256`). `download` answers the model's bytes.
+ */
+export const ensurePitchModel = (
+  fs: FileSystem.FileSystem,
+  path: string,
+  download: (url: string) => Promise<Uint8Array> = async (url) => {
+    const response = await fetch(url)
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    return new Uint8Array(await response.arrayBuffer())
+  },
+  sha256: string = PITCH_MODEL.sha256
+): Effect.Effect<string, ModelMissing> =>
+  checkFile(fs, path, PITCH).pipe(
+    Effect.catch(() =>
+      Effect.gen(function* () {
+        const bytes = yield* Effect.tryPromise({
+          try: () => download(PITCH_MODEL.url),
+          catch: (cause) =>
+            new ModelMissing({
+              message: `Downloading the pitch model failed: ${cause instanceof Error ? cause.message : String(cause)}`
+            })
+        })
+        const hash = createHash("sha256").update(bytes).digest("hex")
+        if (hash !== sha256) {
+          return yield* new ModelMissing({
+            message: `The pitch model downloaded is not the one tested (sha256 ${hash})`
+          })
+        }
+        const aside = `${path}.${process.pid}.download`
+        yield* Effect.gen(function* () {
+          yield* fs.makeDirectory(dirname(path), { recursive: true })
+          yield* fs.writeFile(aside, bytes)
+          yield* fs.rename(aside, path)
+        }).pipe(
+          Effect.mapError((error) => new ModelMissing({ message: `Keeping the pitch model failed: ${error.message}` }))
+        )
+        return path
+      })
+    )
+  )

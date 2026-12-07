@@ -4,11 +4,12 @@ import { makePitchTracker } from "@karaoke/dsp"
 import { Option, Schema } from "effect"
 
 /*
- * The separated vocals' pitch, a hundred times a second, worked out by the
- * runner once the vocals are out and kept beside the track as `pitch.json`,
- * for the melody chart.
+ * The separated vocals' pitch, worked out by the runner once the vocals are
+ * out and kept beside the track as `pitch.json`, for the melody chart. It
+ * comes from SwiftF0 (`swiftF0.ts`) when its model is there; YIN, here, is
+ * the fallback, a hundred times a second.
  *
- * A voice's pitch lies far below 5 kHz, so the vocals are mixed to mono and
+ * For YIN, a voice's pitch lies far below 5 kHz, so the vocals are mixed to mono and
  * brought down to a quarter of their rate first (low-passed, then every
  * fourth sample), which makes YIN sixteen times cheaper: a few seconds a
  * song.
@@ -26,7 +27,15 @@ export interface PitchTrack {
   readonly midi: Float32Array
   /** How loud the vocals are each frame (RMS, linear). */
   readonly rms: Float32Array
+  /** What heard the pitch: SwiftF0 (`swiftF0.ts`), or YIN when absent (tracks from before it). */
+  readonly tracker?: "swiftf0"
 }
+
+/** The tracker new pitch tracks come from: a track by another is tracked again before it is charted. */
+export const PITCH_TRACKER = "swiftf0"
+
+/** Whether `track` was heard by `PITCH_TRACKER`. */
+export const isCurrentTracker = (track: PitchTrack): boolean => track.tracker === PITCH_TRACKER
 
 /** A low-pass for decimating by `DECIMATION`: cut at 80% of the new Nyquist. */
 const lowPass = (() => {
@@ -90,6 +99,7 @@ export const pitchTrack = (left: Float32Array, right: Float32Array, sampleRate: 
 
 const StoredTrack = Schema.Struct({
   frameRate: Schema.Number,
+  tracker: Schema.optional(Schema.Literal("swiftf0")),
   /** Hundredths of a semitone; null where unvoiced. */
   cents: Schema.Array(Schema.NullOr(Schema.Number)),
   /** RMS in millionths. */
@@ -99,18 +109,20 @@ const StoredJson = Schema.fromJsonString(Schema.toCodecJson(StoredTrack))
 const decodeStored = Schema.decodeUnknownOption(StoredJson)
 const encodeStored = Schema.encodeSync(StoredJson)
 
-/** `pitch.json`'s text: whole numbers, so it stays small (about 300 kB a song). */
+/** `pitch.json`'s text: whole numbers, so it stays small (about 300 kB a song, 200 kB from SwiftF0). */
 export const pitchTrackText = (track: PitchTrack): string =>
   encodeStored({
     frameRate: track.frameRate,
+    ...(track.tracker === undefined ? {} : { tracker: track.tracker }),
     cents: Array.from(track.midi, (midi) => (Number.isNaN(midi) ? null : Math.round(midi * 100))),
     rms: Array.from(track.rms, (value) => Math.round(value * 1e6))
   })
 
 /** A pitch track back from `pitch.json`'s text. */
 export const pitchTrackOf = (text: string): Option.Option<PitchTrack> =>
-  Option.map(decodeStored(text), ({ frameRate, cents, rms }) => ({
+  Option.map(decodeStored(text), ({ frameRate, tracker, cents, rms }) => ({
     frameRate,
+    ...(tracker === undefined ? {} : { tracker }),
     midi: Float32Array.from(cents, (value) => (value === null ? Number.NaN : value / 100)),
     rms: Float32Array.from(rms, (value) => value / 1e6)
   }))

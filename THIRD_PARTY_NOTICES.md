@@ -82,6 +82,15 @@ run; they are not included in this repository, and the exported ONNX model is
 not committed. The same export also writes HT-Demucs with all four of its
 stems (`htdemucs`, under Demucs's MIT License above).
 
+## SwiftF0
+
+The vocals' pitch is tracked with [SwiftF0](https://github.com/lars76/swift-f0)
+(Copyright (c) 2025-2026 Lars Nieradzik), licensed under the MIT License for both its
+code and its model. The server downloads the ONNX model (`swift_f0/model.onnx`
+at commit `d1ba77f`) when it first needs it; it is not included in this
+repository. `apps/server/src/karaoke/swiftF0.ts` runs it in windows as the
+package's `swift_f0/core.py` does.
+
 ## wav2vec 2.0
 
 The lyrics alignment model export (`scripts/export-align-model.sh` and
