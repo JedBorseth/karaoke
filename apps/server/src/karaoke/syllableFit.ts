@@ -163,6 +163,63 @@ export const fitNotesToSyllables = (
     }
     fitted = out
   }
+  if (X.leap !== undefined) {
+    // Inside a syllable, a leap no voice makes within one is the tracker's: the shorter side joins the longer.
+    const starts = lead.map((syllable) => syllable.startSeconds)
+    const syllableOf = (seconds: number) => {
+      let k = -1
+      for (let i = 0; i < starts.length && (starts[i] ?? 0) <= seconds + 1e-6; i++) k = i
+      return k
+    }
+    const isStart = new Set(starts)
+    const out: Array<ChartNote> = []
+    for (const note of fitted) {
+      const before = out.at(-1)
+      if (
+        before !== undefined &&
+        !isStart.has(note.startSeconds) &&
+        syllableOf(note.startSeconds) !== -1 &&
+        syllableOf(before.startSeconds) === syllableOf(note.startSeconds) &&
+        note.startSeconds - before.endSeconds < (X.leapGap ?? 0.02) &&
+        Math.abs(note.midi - before.midi) > X.leap
+      ) {
+        const longer = note.endSeconds - note.startSeconds > before.endSeconds - before.startSeconds ? note : before
+        out[out.length - 1] = { ...before, endSeconds: note.endSeconds, midi: longer.midi }
+      } else out.push(note)
+    }
+    fitted = out
+  }
+  if (X.dropOutFound === true || X.dropBetween === true) {
+    const isStart = new Set(lead.map((syllable) => syllable.startSeconds))
+    const pad = X.linePad ?? 0.1
+    fitted = fitted.filter((note) => {
+      if (isStart.has(note.startSeconds)) return true
+      if (claimed.some(([a, b]) => note.startSeconds >= a - 1e-6 && note.startSeconds < b)) return true
+      const line = (X.lineSpans ?? []).find(
+        ([a, b]: [number, number, boolean]) => note.startSeconds >= a - pad && note.startSeconds < b + pad
+      )
+      if (line === undefined) return X.dropBetween !== true
+      return !(line[2] === true && X.dropOutFound === true)
+    })
+  }
+  if (X.tag === true) {
+    const isStart = new Set(lead.map((syllable) => syllable.startSeconds))
+    for (const note of fitted) {
+      const inClaim = claimed.some(([a, b]) => note.startSeconds >= a - 1e-6 && note.startSeconds < b)
+      const line = (X.lineSpans ?? []).find(
+        ([a, b]: [number, number, boolean]) => note.startSeconds >= a - 0.1 && note.startSeconds < b
+      )
+      ;(note as { src?: string }).src = isStart.has(note.startSeconds)
+        ? "atSyl"
+        : inClaim
+          ? "inClaim"
+          : line === undefined
+            ? "between"
+            : line[2]
+              ? "outFound"
+              : "outUnfound"
+    }
+  }
   if (X.dropFloating === true) {
     // Inside the syllables' time, a note that starts no syllable and doesn't carry one on is someone else's.
     const starts = new Set(lead.map((syllable) => syllable.startSeconds))

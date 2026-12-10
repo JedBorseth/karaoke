@@ -593,6 +593,7 @@ export const chartOf = (
     track
   )
   if (X.keepHeard !== undefined) X.keepHeard.notes = heard
+  X.lineSpans = timed.map(({ line, found }) => [line.startSeconds, line.endSeconds, found])
   const clipped = (notes: ReadonlyArray<ChartNote>): Array<ChartNote> => {
     if (X.runs === true) {
       // The segmentation's voice, as runs of notes with gaps shorter than `gap` joined.
@@ -655,11 +656,13 @@ export const chartOf = (
                     .map((word) => ({ startSeconds: word.startSeconds, syllables: syllableCount(word.text) })),
                   joinScoops: X.retimeFirst !== "vowels"
                 }))(
-            fitNotesToWords(
-              heard,
-              timed.flatMap(({ line, found }) => (found ? [] : line.words)),
-              track
-            )
+            X.noWordFit === true
+              ? heard
+              : fitNotesToWords(
+                  heard,
+                  timed.flatMap(({ line, found }) => (found ? [] : line.words)),
+                  track
+                )
           ),
           sung,
           own,
