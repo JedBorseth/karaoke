@@ -481,7 +481,8 @@ const cutBetween = (
   let best: (Agreement & { readonly cut: number }) | undefined
   for (let cut = low; cut <= high; cut++) {
     const last = both[cut - 1]
-    const coveredTo = last === undefined ? Number.NEGATIVE_INFINITY : last.endSeconds + runShift(left, last.startSeconds)
+    const coveredTo =
+      last === undefined ? Number.NEGATIVE_INFINITY : last.endSeconds + runShift(left, last.startSeconds)
     let total = 0
     let agreed = 0
     both.forEach((note, index) => {
@@ -618,7 +619,9 @@ export const fitHuman = (human: Human, track: Vocals): Fit => {
       const last = both[cut - 1]
       const coveredTo = last === undefined ? 0 : last.endSeconds + runShift(left, last.startSeconds)
       const leftNotes = both.slice(0, cut)
-      const rightNotes = both.slice(cut).filter((note) => note.startSeconds + runShift(right, note.startSeconds) >= coveredTo)
+      const rightNotes = both
+        .slice(cut)
+        .filter((note) => note.startSeconds + runShift(right, note.startSeconds) >= coveredTo)
       const plain = (notes: ReadonlyArray<HumanNote>, own: Run, other: Run) => {
         const mine = agreementAt(notes, own, sums, frames, key)
         const theirs = agreementAt(notes, other, sums, frames, key)
@@ -1082,7 +1085,11 @@ const INSIDE_SECONDS = 0.03
 const STEP_SEMITONES = 2.5
 
 const pitchCause = (gap: number): Cause =>
-  foldedGap(gap, 0) <= PITCH_SEMITONES ? "pitch: octave" : Math.abs(gap) <= STEP_SEMITONES ? "pitch: 1-2" : "pitch: more"
+  foldedGap(gap, 0) <= PITCH_SEMITONES
+    ? "pitch: octave"
+    : Math.abs(gap) <= STEP_SEMITONES
+      ? "pitch: 1-2"
+      : "pitch: more"
 
 /**
  * Why `note` (unmatched) found no partner among `others`; `oursMinusTheirs`
@@ -1102,7 +1109,10 @@ const causeOf = (note: ChartNote, others: ReadonlyArray<ChartNote>, oursMinusThe
     if (gap > ONSET_SECONDS && gap <= LATE_SECONDS && samePitch) {
       if (timedWrong === undefined || gap < Math.abs(timedWrong.startSeconds - note.startSeconds)) timedWrong = other
     }
-    if (other.startSeconds < note.startSeconds - ONSET_SECONDS && other.endSeconds > note.startSeconds + INSIDE_SECONDS) {
+    if (
+      other.startSeconds < note.startSeconds - ONSET_SECONDS &&
+      other.endSeconds > note.startSeconds + INSIDE_SECONDS
+    ) {
       inside = other
     }
     if (other.startSeconds < note.endSeconds && other.endSeconds > note.startSeconds) overlaps = true
@@ -1151,7 +1161,13 @@ export const whyOf = (ours: ReadonlyArray<ChartNote>, theirs: ReadonlyArray<Char
     if (cause === "ours early" || cause === "ours late") {
       const nearest = ours
         .filter((other) => Math.abs(other.midi - note.midi) <= PITCH_SEMITONES)
-        .reduce((best, other) => (Math.abs(other.startSeconds - note.startSeconds) < Math.abs(best) ? other.startSeconds - note.startSeconds : best), 9)
+        .reduce(
+          (best, other) =>
+            Math.abs(other.startSeconds - note.startSeconds) < Math.abs(best)
+              ? other.startSeconds - note.startSeconds
+              : best,
+          9
+        )
       off.push(nearest)
     }
     return cause
