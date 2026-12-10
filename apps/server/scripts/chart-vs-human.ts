@@ -6,19 +6,22 @@
  * those; this is the yardstick for anything that changes the notes or the
  * words' times.
  *
- *   node apps/server/scripts/chart-vs-human.ts <dataDir> <evalDir> [videoId…]
+ *   node apps/server/scripts/chart-vs-human.ts <dataDir> <evalDir> [videoId…] [flags]
  *
  * `<evalDir>/<videoId>/` holds `lyrics.json` (what `GET /lyrics/:videoId`
  * answers) and one or more `ultrastar*.txt`. Never commit those: they hold
  * the song's lyrics.
  *
  * A hand-made chart was timed to its own copy of the song, so it is lined
- * up with ours first: the offset (and octave) at which its notes agree
- * best with the vocals' pitch, then a slow drift, from the offset that
- * fits each 30 s best (a chart made to a copy at another speed). The fit is
- * kept beside it (`ultrastar*.fit.json`) so every run is held up against
- * the same thing; delete it to fit again. Two hand-made charts of one song
- * agree on about 86% of their notes (onset+pitch F1): that is the ceiling.
+ * up with ours first (`fitHuman` in `humanChart.ts`): its key and octave,
+ * and for each stretch of it without an edit between the two copies, an
+ * offset and a slow drift, where its notes agree best with the vocals'
+ * pitch. Notes of a section our copy lacks are left out. The fit comes from
+ * the pitch track alone, never from our notes, and is kept beside the chart
+ * (`ultrastar*.fit.json`) so every run is held up against the same thing;
+ * delete it (or pass `--refit`) to fit again, from a SwiftF0 `pitch.json`.
+ * Two hand-made charts of one song agree on about 86% of their notes
+ * (onset+pitch F1): that is the ceiling (`--between` measures it).
  *
  * Per chart:
  *
@@ -32,298 +35,74 @@
  * - extra: the share of our notes' time where the human chart has none;
  * - words: the share of the human chart's words we start within 150 ms /
  *   300 ms of it, matched in order by spelling, and the median gap.
+ *
+ * A second table has more to steer by (`moreScores` in `humanChart.ts`
+ * says what each is): the F1 at 50 and 200 ms, with octaves aside, and with
+ * the note's end; and what the app's own scorer gives a perfect singer of
+ * one chart on the other (`game P`, `game R`, `game F`).
+ *
+ * Flags:
+ *
+ * - `--why`: for the human notes we miss and for our notes that match
+ *   nothing, the counts by cause (`whyOf`);
+ * - `--range <from> <to>` (with one videoId): every note of both charts
+ *   between those seconds of our copy, with its cause, to look at;
+ * - `--fit`: what each fit is and how far to trust it: its segments, the
+ *   notes' agreement with the vocals in each 10 s, and whether the chart's
+ *   notes start where the voice does;
+ * - `--refit`: fit again, and keep the new fit;
+ * - `--kept`: score the `chart.json` kept in `<dataDir>` instead of charting again;
+ * - `--between`: hold each song's hand-made charts up against each other.
  */
 
 import fs from "node:fs"
 import path from "node:path"
 import type { ChartNote, LyricLine } from "@karaoke/api"
 import { Option } from "effect"
-import { chartOf } from "../src/karaoke/chart.ts"
+import { chartOf, type SongChart } from "../src/karaoke/chart.ts"
 import { lettersFrom } from "../src/karaoke/letters.ts"
-import { type PitchTrack, pitchTrackOf } from "../src/karaoke/track.ts"
+import { pitchTrackOf } from "../src/karaoke/track.ts"
+import {
+  applyFit,
+  CAUSES,
+  type Fit,
+  fitFrom,
+  fitHuman,
+  fitReport,
+  framesOf,
+  type Human,
+  moreScores,
+  readUltrastar,
+  scoreNotes,
+  scoreWords,
+  tally,
+  whyOf
+} from "./humanChart.ts"
 
-const [dataDir, evalDir, ...only] = process.argv.slice(2)
-if (dataDir === undefined || evalDir === undefined) {
-  console.error("usage: node apps/server/scripts/chart-vs-human.ts <dataDir> <evalDir> [videoId…]")
+const args = process.argv.slice(2)
+const flags = new Set(args.filter((arg) => arg.startsWith("--")))
+const rangeAt = args.indexOf("--range")
+const range = rangeAt === -1 ? null : { from: Number(args[rangeAt + 1]), to: Number(args[rangeAt + 2]) }
+const plain = args.filter(
+  (arg, index) => !arg.startsWith("--") && !(rangeAt !== -1 && (index === rangeAt + 1 || index === rangeAt + 2))
+)
+const [dataDir, evalDir, ...only] = plain
+if (dataDir === undefined || evalDir === undefined || (range !== null && only.length !== 1)) {
+  console.error(
+    "usage: node apps/server/scripts/chart-vs-human.ts <dataDir> <evalDir> [videoId…] [--why] [--fit] [--refit] [--kept] [--between] [--range <from> <to>]"
+  )
   process.exit(2)
 }
 
-/** Frames a second, for laying notes out over time. */
-const GRID = 100
-const ONSET_SECONDS = 0.1
-const PITCH_SEMITONES = 1
-
-interface HumanWord {
-  readonly text: string
-  readonly start: number
-}
-
-interface Human {
-  readonly notes: Array<ChartNote>
-  readonly words: Array<HumanWord>
-}
-
-/** An UltraStar chart's pitched notes and its words, in seconds of its own copy. */
-const readUltrastar = (text: string): Human => {
-  const lines = text.split(/\r?\n/)
-  const header = new Map<string, string>()
-  for (const line of lines) {
-    const found = /^#([A-Z0-9]+):(.*)$/i.exec(line.trim())
-    if (found !== null) header.set((found[1] ?? "").toUpperCase(), (found[2] ?? "").trim())
-  }
-  const number = (key: string, otherwise: number) => {
-    const value = Number((header.get(key) ?? "").replace(",", "."))
-    return Number.isFinite(value) && header.has(key) ? value : otherwise
-  }
-  const beat = 60 / (number("BPM", 120) * 4)
-  const gap = number("GAP", 0) / 1000
-  const relative = (header.get("RELATIVE") ?? "").toLowerCase() === "yes"
-  let base = 0
-  let lineStarts = true
-  let wordEnded = false
-  const notes: Array<ChartNote> = []
-  const words: Array<HumanWord> = []
-  for (const line of lines) {
-    const found = /^([:*FRG])\s*(-?\d+)\s+(\d+)\s+(-?\d+)\s?(.*)$/.exec(line)
-    if (found === null) {
-      if (line.startsWith("-")) {
-        lineStarts = true
-        const parts = line.slice(1).trim().split(/\s+/)
-        if (relative) base += Number(parts.at(-1) ?? 0)
-      }
-      continue
-    }
-    const [, kind, at, length, pitch, syllable = ""] = found
-    const start = gap + (base + Number(at)) * beat
-    if (kind !== "F" && kind !== "R" && kind !== "G") {
-      notes.push({ startSeconds: start, endSeconds: start + Number(length) * beat, midi: Number(pitch) + 60 })
-    }
-    // A word starts a line, or after a syllable that ends in a space, or with a space of its own.
-    const sung = syllable.replace(/~/g, "")
-    if (sung.trim() === "") continue
-    const last = words.at(-1)
-    if (lineStarts || wordEnded || syllable.startsWith(" ") || last === undefined) {
-      words.push({ text: sung.trim(), start })
-    } else words[words.length - 1] = { ...last, text: last.text + sung.trim() }
-    lineStarts = false
-    wordEnded = syllable.endsWith(" ")
-  }
-  return { notes, words }
-}
-
-/** `notes` laid out a frame a second `GRID` times: each frame its note's pitch, NaN where there is none. */
-const raster = (notes: ReadonlyArray<ChartNote>, frames: number, shift = 0): Float32Array => {
-  const out = new Float32Array(frames).fill(Number.NaN)
-  for (const note of notes) {
-    const from = Math.max(0, Math.round((note.startSeconds + shift) * GRID))
-    const to = Math.min(frames, Math.round((note.endSeconds + shift) * GRID))
-    for (let t = from; t < to; t++) out[t] = note.midi
-  }
-  return out
-}
-
-/** The vocals' pitch a frame each `1 / GRID` s. */
-const vocalsOn = (track: PitchTrack, frames: number): Float32Array =>
-  Float32Array.from({ length: frames }, (_, t) => track.midi[Math.floor((t / GRID) * track.frameRate)] ?? Number.NaN)
-
-/** Frames where `notes` shifted by `shift` agree with the vocals within a semitone, octaves aside. */
-const agreement = (notes: ReadonlyArray<ChartNote>, vocals: Float32Array, shift: number): number => {
-  let count = 0
-  for (const note of notes) {
-    const from = Math.max(0, Math.round((note.startSeconds + shift) * GRID))
-    const to = Math.min(vocals.length, Math.round((note.endSeconds + shift) * GRID))
-    for (let t = from; t < to; t++) {
-      const sung = vocals[t] ?? Number.NaN
-      if (!Number.isNaN(sung) && Math.abs(((((sung - note.midi + 6) % 12) + 12) % 12) - 6) < 1) count++
-    }
-  }
-  return count
-}
-
-const bestShift = (notes: ReadonlyArray<ChartNote>, vocals: Float32Array, from: number, to: number) => {
-  let best = { shift: 0, count: -1 }
-  for (let shift = from; shift <= to + 1e-9; shift += 0.02) {
-    const count = agreement(notes, vocals, shift)
-    if (count > best.count) best = { shift, count }
-  }
-  return best
-}
-
-const median = (values: ReadonlyArray<number>) => {
-  const sorted = [...values].sort((x, y) => x - y)
-  return sorted.length === 0 ? Number.NaN : (sorted[Math.floor(sorted.length / 2)] ?? Number.NaN)
-}
-
-interface Fit {
-  /** Seconds added to the chart's times at its start and at its end, straight between. */
-  readonly startShift: number
-  readonly endShift: number
-  readonly octave: number
-}
-
-/** Lines a hand-made chart up with our copy of the song. */
-const fitHuman = (human: Human, track: PitchTrack): Fit => {
-  const frames = Math.ceil((track.midi.length / track.frameRate) * GRID)
-  const vocals = vocalsOn(track, frames)
-  const offset = bestShift(human.notes, vocals, -15, 15).shift
-  // The drift: the shift that fits each 30 s best, around the offset, fitted straight.
-  const first = human.notes[0]?.startSeconds ?? 0
-  const last = human.notes.at(-1)?.endSeconds ?? 0
-  const points: Array<readonly [number, number]> = []
-  for (let from = first; from < last; from += 30) {
-    const part = human.notes.filter((note) => note.startSeconds >= from && note.startSeconds < from + 30)
-    if (part.length >= 10) points.push([from + 15, bestShift(part, vocals, offset - 0.4, offset + 0.4).shift])
-  }
-  let startShift = offset
-  let endShift = offset
-  if (points.length >= 2) {
-    const meanX = points.reduce((sum, [x]) => sum + x, 0) / points.length
-    const meanY = points.reduce((sum, [, y]) => sum + y, 0) / points.length
-    const slope =
-      points.reduce((sum, [x, y]) => sum + (x - meanX) * (y - meanY), 0) /
-      points.reduce((sum, [x]) => sum + (x - meanX) ** 2, 0)
-    startShift = meanY + slope * (first - meanX)
-    endShift = meanY + slope * (last - meanX)
-  }
-  const fitted = shifted(human.notes, { startShift, endShift, octave: 0 }, first, last)
-  const ours = raster(fitted, frames)
-  const gaps: Array<number> = []
-  for (let t = 0; t < frames; t++) {
-    const sung = vocals[t] ?? Number.NaN
-    const charted = ours[t] ?? Number.NaN
-    if (!Number.isNaN(sung) && !Number.isNaN(charted)) gaps.push(sung - charted)
-  }
-  return { startShift, endShift, octave: 12 * Math.round(median(gaps) / 12) }
-}
-
-const shiftAt = (fit: Fit, first: number, last: number, seconds: number) =>
-  last <= first
-    ? fit.startShift
-    : fit.startShift + ((seconds - first) / (last - first)) * (fit.endShift - fit.startShift)
-
-const shifted = (notes: ReadonlyArray<ChartNote>, fit: Fit, first: number, last: number): Array<ChartNote> =>
-  notes.map((note) => ({
-    startSeconds: note.startSeconds + shiftAt(fit, first, last, note.startSeconds),
-    endSeconds: note.endSeconds + shiftAt(fit, first, last, note.startSeconds),
-    midi: note.midi + fit.octave
-  }))
-
-const normal = (text: string) =>
-  text
-    .toLowerCase()
-    .normalize("NFD")
-    .replace(/\p{M}/gu, "")
-    .replace(/[’‘`]/g, "'")
-    .replace(/[^a-z0-9]/g, "")
-    .replace(/in$/, "ing")
-
-/** Pairs of words with the same spelling, in order, within 3 s: the longest such run (LCS). */
-const matchWords = (
-  ours: ReadonlyArray<HumanWord>,
-  theirs: ReadonlyArray<HumanWord>
-): Array<readonly [number, number]> => {
-  const n = ours.length
-  const m = theirs.length
-  const a = ours.map((word) => normal(word.text))
-  const b = theirs.map((word) => normal(word.text))
-  const table = new Uint16Array((n + 1) * (m + 1))
-  const at = (i: number, j: number) => i * (m + 1) + j
-  const same = (i: number, j: number) =>
-    a[i] !== "" && a[i] === b[j] && Math.abs((ours[i]?.start ?? 0) - (theirs[j]?.start ?? 0)) < 3
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      table[at(i, j)] = same(i, j)
-        ? (table[at(i + 1, j + 1)] ?? 0) + 1
-        : Math.max(table[at(i + 1, j)] ?? 0, table[at(i, j + 1)] ?? 0)
-    }
-  }
-  const pairs: Array<readonly [number, number]> = []
-  let i = 0
-  let j = 0
-  while (i < n && j < m) {
-    if (same(i, j)) pairs.push([i++, j++])
-    else if ((table[at(i + 1, j)] ?? 0) >= (table[at(i, j + 1)] ?? 0)) i++
-    else j++
-  }
-  return pairs
-}
-
-const percent = (value: number) => `${(100 * value).toFixed(1)}`
-
-const score = (chart: ReturnType<typeof chartOf>, human: Human, fit: Fit, frames: number) => {
-  const first = human.notes[0]?.startSeconds ?? 0
-  const last = human.notes.at(-1)?.endSeconds ?? 0
-  const theirs = shifted(human.notes, fit, first, last)
-  const from = (theirs[0]?.startSeconds ?? 0) - 1
-  const to = (theirs.at(-1)?.endSeconds ?? 0) + 1
-  const ours = chart.notes.filter((note) => note.endSeconds > from && note.startSeconds < to)
-  const used = new Set<number>()
-  let hits = 0
-  for (const note of ours) {
-    let best = -1
-    for (let k = 0; k < theirs.length; k++) {
-      const other = theirs[k]
-      if (other === undefined || used.has(k)) continue
-      const gap = Math.abs(other.startSeconds - note.startSeconds)
-      if (gap <= ONSET_SECONDS && Math.abs(other.midi - note.midi) <= PITCH_SEMITONES) {
-        if (best === -1 || gap < Math.abs((theirs[best]?.startSeconds ?? 0) - note.startSeconds)) best = k
-      }
-    }
-    if (best !== -1) {
-      used.add(best)
-      hits++
-    }
-  }
-  const precision = ours.length === 0 ? 0 : hits / ours.length
-  const recall = theirs.length === 0 ? 0 : hits / theirs.length
-  const onsets = ours.map((note) =>
-    theirs.reduce((nearest, other) => Math.min(nearest, Math.abs(other.startSeconds - note.startSeconds)), 9)
-  )
-  const ourFrames = raster(ours, frames)
-  const theirFrames = raster(theirs, frames)
-  let theirTime = 0
-  let covered = 0
-  let both = 0
-  let right = 0
-  let ourTime = 0
-  let extra = 0
-  for (let t = 0; t < frames; t++) {
-    const mine = ourFrames[t] ?? Number.NaN
-    const other = theirFrames[t] ?? Number.NaN
-    if (!Number.isNaN(other)) theirTime++
-    if (!Number.isNaN(mine)) ourTime++
-    if (!Number.isNaN(other) && !Number.isNaN(mine)) {
-      covered++
-      both++
-      if (Math.abs(mine - other) <= PITCH_SEMITONES) right++
-    }
-    if (!Number.isNaN(mine) && Number.isNaN(other)) extra++
-  }
-  const ourWords = chart.lines.flatMap((line) =>
-    line.words.map((word) => ({ text: word.text, start: word.startSeconds }))
-  )
-  const theirWords = human.words.map((word) => ({ ...word, start: word.start + shiftAt(fit, first, last, word.start) }))
-  const pairs = matchWords(ourWords, theirWords)
-  const wordGaps = pairs.map(([i, j]) => Math.abs((ourWords[i]?.start ?? 0) - (theirWords[j]?.start ?? 0)))
-  return {
-    notes: ours.length,
-    F1: percent(precision + recall === 0 ? 0 : (2 * precision * recall) / (precision + recall)),
-    P: percent(precision),
-    R: percent(recall),
-    onset: Math.round(1000 * median(onsets)),
-    covered: percent(covered / Math.max(1, theirTime)),
-    pitch: percent(right / Math.max(1, both)),
-    extra: percent(extra / Math.max(1, ourTime)),
-    "words ±0.15": percent(wordGaps.filter((gap) => gap <= 0.15).length / Math.max(1, theirWords.length)),
-    "words ±0.3": percent(wordGaps.filter((gap) => gap <= 0.3).length / Math.max(1, theirWords.length)),
-    "word gap": Math.round(1000 * median(wordGaps))
-  }
-}
-
 const readJson = (file: string): unknown => JSON.parse(fs.readFileSync(file, "utf8"))
+const seconds = (value: number) => value.toFixed(2)
 
 const ids = only.length > 0 ? only : fs.readdirSync(evalDir)
 const rows: Array<Record<string, string | number>> = []
+const more: Array<Record<string, string | number>> = []
+const missed: Array<Record<string, string | number>> = []
+const unmatched: Array<Record<string, string | number>> = []
+const between: Array<Record<string, string | number>> = []
 for (const id of ids) {
   const charts = fs.existsSync(path.join(evalDir, id))
     ? fs.readdirSync(path.join(evalDir, id)).filter((file) => /^ultrastar.*\.txt$/.test(file))
@@ -340,14 +119,108 @@ for (const id of ids) {
     ? Option.getOrNull(lettersFrom(fs.readFileSync(lettersFile, "utf8")))
     : null
   const lyrics = readJson(path.join(evalDir, id, "lyrics.json")) as { readonly lines: ReadonlyArray<LyricLine> }
-  const chart = chartOf(track, lyrics.lines, letters)
-  const frames = Math.ceil((track.midi.length / track.frameRate) * GRID)
+  const chart: SongChart = flags.has("--kept")
+    ? (readJson(path.join(songDir, "chart.json")) as { readonly chart: SongChart }).chart
+    : chartOf(track, lyrics.lines, letters)
+  const frames = framesOf(track)
+  const fitted: Array<{ readonly file: string; readonly human: Human; readonly fit: Fit }> = []
   for (const file of charts) {
     const human = readUltrastar(fs.readFileSync(path.join(evalDir, id, file), "utf8"))
     const fitFile = path.join(evalDir, id, file.replace(/\.txt$/, ".fit.json"))
-    const fit = fs.existsSync(fitFile) ? (readJson(fitFile) as Fit) : fitHuman(human, track)
-    if (!fs.existsSync(fitFile)) fs.writeFileSync(fitFile, `${JSON.stringify(fit)}\n`)
-    rows.push({ song: id, chart: file, ...score(chart, human, fit, frames) })
+    const kept = fs.existsSync(fitFile) && !flags.has("--refit")
+    const fit = kept ? fitFrom(readJson(fitFile), human) : fitHuman(human, track)
+    if (!kept) fs.writeFileSync(fitFile, `${JSON.stringify(fit)}\n`)
+    fitted.push({ file, human, fit })
+    const { notes: theirs, words: theirWords, dropped, judged } = applyFit(human, fit)
+    const ours = chart.notes.filter(judged)
+    const ourWords = chart.lines.flatMap((line) =>
+      line.words.map((word) => ({ text: word.text, start: word.startSeconds }))
+    )
+    const { wordBiasMs, ...words } = scoreWords(ourWords, theirWords)
+    rows.push({ song: id, chart: file, ...scoreNotes(ours, theirs, frames), ...words })
+    more.push({ song: id, chart: file, ...moreScores(ours, theirs, chart.tuning), dropped })
+
+    if (flags.has("--why") || range !== null) {
+      const why = whyOf(ours, theirs)
+      const { hit, ...theirCauses } = tally(why.theirs)
+      const { hit: matched, ...ourCauses } = tally(why.ours)
+      missed.push({ song: id, theirs: theirs.length, hit, ...theirCauses, "off ms": why.offMs, "hit ms": why.hitMs })
+      unmatched.push({ song: id, ours: ours.length, hit: matched, ...ourCauses })
+      if (range !== null) {
+        const listed = [
+          ...theirs.map((note, index) => ({ whose: "theirs", note, cause: why.theirs[index], text: note.text })),
+          ...ours.map((note, index) => ({ whose: "ours", note, cause: why.ours[index], text: "" }))
+        ]
+          .filter(({ note }) => note.startSeconds >= range.from && note.startSeconds < range.to)
+          .sort((a, b) => a.note.startSeconds - b.note.startSeconds)
+        console.log(`${id} ${file}: ${seconds(range.from)} to ${seconds(range.to)} s of our copy`)
+        for (const { whose, note, cause, text } of listed) {
+          const indent = whose === "ours" ? "        ours  " : "theirs        "
+          console.log(
+            `${indent} ${seconds(note.startSeconds).padStart(7)} - ${seconds(note.endSeconds).padStart(7)}  ${note.midi.toFixed(1).padStart(5)}  ${(cause ?? "").padEnd(20)} ${text}`
+          )
+        }
+      }
+    }
+
+    if (flags.has("--fit")) {
+      const report = fitReport(human, fit, track)
+      console.log(
+        `${id} ${file}: ${human.notes.length} notes on a ${Math.round(1000 * human.beatSeconds)} ms grid, ${report.dropped} left out; transposed ${fit.transpose}; ` +
+          `${(100 * report.agree).toFixed(0)}% of their frames agree with the vocals (${(100 * report.sameOctave).toFixed(0)}% of those in the same octave); ` +
+          `voice starts ${report.onsetMs} ms after their notes do (${report.onsets} clean starts), ends ${report.endMs} ms after (${report.ends}); ` +
+          `our words start ${wordBiasMs} ms after theirs`
+      )
+      for (const segment of fit.segments) {
+        console.log(
+          `  chart ${seconds(segment.from)} to ${seconds(segment.to)} s: shifted ${segment.startShift.toFixed(3)} to ${segment.endShift.toFixed(3)} s`
+        )
+      }
+      console.table(
+        report.windows.map((window) => ({
+          from: window.from,
+          notes: window.notes,
+          voiced: (100 * window.voiced).toFixed(0),
+          agree: (100 * window.agree).toFixed(0),
+          "best shift": window.bestShift.toFixed(2),
+          "agree there": (100 * window.bestAgree).toFixed(0)
+        }))
+      )
+    }
+  }
+
+  if (flags.has("--between")) {
+    for (const a of fitted) {
+      for (const b of fitted) {
+        if (a === b) continue
+        const mine = applyFit(a.human, a.fit)
+        const their = applyFit(b.human, b.fit)
+        const ours: Array<ChartNote> = mine.notes.filter(their.judged)
+        const theirs = their.notes.filter(mine.judged)
+        between.push({
+          song: id,
+          ours: a.file,
+          theirs: b.file,
+          ...scoreNotes(ours, theirs, frames),
+          ...moreScores(ours, theirs)
+        })
+      }
+    }
   }
 }
 console.table(rows)
+console.table(more)
+if (missed.length > 0) {
+  const total = (table: ReadonlyArray<Record<string, string | number>>, counted: string) => {
+    const sum: Record<string, string | number> = { song: "all" }
+    for (const key of [counted, ...CAUSES]) {
+      sum[key] = table.reduce((all, row) => all + (typeof row[key] === "number" ? row[key] : 0), 0)
+    }
+    return sum
+  }
+  console.log("Their notes, by what we did with them (off ms / hit ms: ours minus theirs, median):")
+  console.table([...missed, total(missed, "theirs")])
+  console.log("Our notes, by what they found in their chart:")
+  console.table([...unmatched, total(unmatched, "ours")])
+}
+if (between.length > 0) console.table(between)
