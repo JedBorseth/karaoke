@@ -1,3 +1,4 @@
+import { onsetStrength } from "./onsetStrength.ts"
 import type { PitchTrack } from "./track.ts"
 
 /*
@@ -14,6 +15,14 @@ import type { PitchTrack } from "./track.ts"
  * windows of `WINDOW_FRAMES`, each with `LEFT_FRAMES` before it and
  * `LOOKAHEAD_FRAMES` after it for context, which gives the same answer as a
  * single run. This follows the package's own Python (`swift_f0/core.py`).
+ *
+ * A frame is voiced at the confidence the model is calibrated for, but the
+ * track keeps what it heard below that too: each frame's confidence, and
+ * the pitch of the unsure frames (`faint`). A singer's soft, breathy or
+ * short syllables often sit just under the threshold with a steady pitch,
+ * and the notes are cut with them in view (`segment.ts`). It also keeps
+ * each frame's onset strength (`onsetStrength.ts`), for the syllables sung
+ * on one pitch.
  */
 
 export const SWIFT_F0_SAMPLE_RATE = 16_000
@@ -40,6 +49,8 @@ const hzToMidi = (hz: number) => 69 + 12 * Math.log2(hz / 440)
 export const swiftF0Track = async (audio: Float32Array, run: RunSwiftF0): Promise<PitchTrack> => {
   const frames = Math.max(1, Math.floor(audio.length / SWIFT_F0_HOP))
   const midi = new Float32Array(frames).fill(Number.NaN)
+  const faint = new Float32Array(frames).fill(Number.NaN)
+  const heard = new Float32Array(frames)
   const rms = new Float32Array(frames)
   for (let start = 0; start < frames; start += WINDOW_FRAMES) {
     const end = Math.min(start + WINDOW_FRAMES, frames)
@@ -48,7 +59,11 @@ export const swiftF0Track = async (audio: Float32Array, run: RunSwiftF0): Promis
     const { pitch, confidence } = await run(audio.subarray(left * SWIFT_F0_HOP, to))
     for (let t = start; t < end; t++) {
       const hz = pitch[t - left] ?? 0
-      if ((confidence[t - left] ?? 0) >= VOICED && hz > 0) midi[t] = hzToMidi(hz)
+      const sure = confidence[t - left] ?? 0
+      heard[t] = Math.max(0, Math.min(1, sure))
+      if (!(hz > 0)) continue
+      if (sure >= VOICED) midi[t] = hzToMidi(hz)
+      else faint[t] = hzToMidi(hz)
     }
   }
   // Each frame's level: the RMS of its hop and the one before (32 ms), as the package measures it.
@@ -63,7 +78,19 @@ export const swiftF0Track = async (audio: Float32Array, run: RunSwiftF0): Promis
     }
     rms[t] = Math.sqrt((before + power) / (2 * SWIFT_F0_HOP))
     before = power
-    if (peak < SILENCE_PEAK) midi[t] = Number.NaN
+    if (peak < SILENCE_PEAK) {
+      midi[t] = Number.NaN
+      faint[t] = Number.NaN
+      heard[t] = 0
+    }
   }
-  return { frameRate: SWIFT_F0_SAMPLE_RATE / SWIFT_F0_HOP, midi, rms, tracker: "swiftf0" }
+  return {
+    frameRate: SWIFT_F0_SAMPLE_RATE / SWIFT_F0_HOP,
+    midi,
+    rms,
+    confidence: heard,
+    faint,
+    onset: onsetStrength(audio, SWIFT_F0_SAMPLE_RATE, SWIFT_F0_HOP, frames),
+    tracker: "swiftf0"
+  }
 }

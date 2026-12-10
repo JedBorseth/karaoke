@@ -27,6 +27,12 @@ export interface PitchTrack {
   readonly midi: Float32Array
   /** How loud the vocals are each frame (RMS, linear). */
   readonly rms: Float32Array
+  /** How sure the tracker is of a voice each frame, 0 to 1 (SwiftF0 only; absent in older tracks). */
+  readonly confidence?: Float32Array
+  /** The pitch heard in the frames too unsure for `midi`, NaN elsewhere (SwiftF0 only; absent in older tracks). */
+  readonly faint?: Float32Array
+  /** How strongly something new starts in the vocals each frame (`onsetStrength.ts`; absent in older tracks). */
+  readonly onset?: Float32Array
   /** What heard the pitch: SwiftF0 (`swiftF0.ts`), or YIN when absent (tracks from before it). */
   readonly tracker?: "swiftf0"
 }
@@ -34,8 +40,12 @@ export interface PitchTrack {
 /** The tracker new pitch tracks come from: a track by another is tracked again before it is charted. */
 export const PITCH_TRACKER = "swiftf0"
 
-/** Whether `track` was heard by `PITCH_TRACKER`. */
-export const isCurrentTracker = (track: PitchTrack): boolean => track.tracker === PITCH_TRACKER
+/**
+ * Whether `track` was heard by `PITCH_TRACKER` as it hears now: with its
+ * confidence and the onset strength, which the notes are cut with.
+ */
+export const isCurrentTracker = (track: PitchTrack): boolean =>
+  track.tracker === PITCH_TRACKER && track.confidence !== undefined && track.onset !== undefined
 
 /** A low-pass for decimating by `DECIMATION`: cut at 80% of the new Nyquist. */
 const lowPass = (() => {
@@ -103,26 +113,44 @@ const StoredTrack = Schema.Struct({
   /** Hundredths of a semitone; null where unvoiced. */
   cents: Schema.Array(Schema.NullOr(Schema.Number)),
   /** RMS in millionths. */
-  rms: Schema.Array(Schema.Number)
+  rms: Schema.Array(Schema.Number),
+  /** Hundredths, 0 to 100. */
+  confidence: Schema.optional(Schema.Array(Schema.Number)),
+  /** Hundredths of a semitone in the frames `cents` has none for; null elsewhere. */
+  faint: Schema.optional(Schema.Array(Schema.NullOr(Schema.Number))),
+  /** Hundredths. */
+  onset: Schema.optional(Schema.Array(Schema.Number))
 })
 const StoredJson = Schema.fromJsonString(Schema.toCodecJson(StoredTrack))
 const decodeStored = Schema.decodeUnknownOption(StoredJson)
 const encodeStored = Schema.encodeSync(StoredJson)
 
-/** `pitch.json`'s text: whole numbers, so it stays small (about 300 kB a song, 200 kB from SwiftF0). */
+/** `pitch.json`'s text: whole numbers, so it stays small (about 300 kB a song from SwiftF0). */
 export const pitchTrackText = (track: PitchTrack): string =>
   encodeStored({
     frameRate: track.frameRate,
     ...(track.tracker === undefined ? {} : { tracker: track.tracker }),
     cents: Array.from(track.midi, (midi) => (Number.isNaN(midi) ? null : Math.round(midi * 100))),
-    rms: Array.from(track.rms, (value) => Math.round(value * 1e6))
+    rms: Array.from(track.rms, (value) => Math.round(value * 1e6)),
+    ...(track.confidence === undefined
+      ? {}
+      : { confidence: Array.from(track.confidence, (value) => Math.round(value * 100)) }),
+    ...(track.faint === undefined
+      ? {}
+      : { faint: Array.from(track.faint, (midi) => (Number.isNaN(midi) ? null : Math.round(midi * 100))) }),
+    ...(track.onset === undefined ? {} : { onset: Array.from(track.onset, (value) => Math.round(value * 100)) })
   })
 
 /** A pitch track back from `pitch.json`'s text. */
 export const pitchTrackOf = (text: string): Option.Option<PitchTrack> =>
-  Option.map(decodeStored(text), ({ frameRate, tracker, cents, rms }) => ({
+  Option.map(decodeStored(text), ({ frameRate, tracker, cents, rms, confidence, faint, onset }) => ({
     frameRate,
     ...(tracker === undefined ? {} : { tracker }),
     midi: Float32Array.from(cents, (value) => (value === null ? Number.NaN : value / 100)),
-    rms: Float32Array.from(rms, (value) => value / 1e6)
+    rms: Float32Array.from(rms, (value) => value / 1e6),
+    ...(confidence === undefined ? {} : { confidence: Float32Array.from(confidence, (value) => value / 100) }),
+    ...(faint === undefined
+      ? {}
+      : { faint: Float32Array.from(faint, (value) => (value === null ? Number.NaN : value / 100)) }),
+    ...(onset === undefined ? {} : { onset: Float32Array.from(onset, (value) => value / 100) })
   }))
