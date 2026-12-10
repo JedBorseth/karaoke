@@ -4,6 +4,7 @@ import type { Chart, ChartLine, ChartNote, ChartWord, KeyShift, LyricLine, SongI
 import { transposeSemitones } from "@karaoke/dsp"
 import { type AlignedLine, type AlignedLyrics, alignLyrics, wordsOf } from "./align.ts"
 import type { Letters } from "./letters.ts"
+import { heldPitch, notesOfSyllables, notesOutside, syllablesSung } from "./syllableNotes.ts"
 import type { PitchTrack } from "./track.ts"
 
 /*
@@ -248,7 +249,7 @@ export const fixOctaveSlips = (notes: ReadonlyArray<ChartNote>): Array<ChartNote
  * Otherwise a short one is a harmonic or the backing bleeding through, and
  * is dropped; a long one is kept, as a leap.
  */
-export const fixStrays = (notes: ReadonlyArray<ChartNote>): Array<ChartNote> => {
+export const fixStrays = (notes: ReadonlyArray<ChartNote>, dropShort = true): Array<ChartNote> => {
   const fixed: Array<ChartNote> = []
   notes.forEach((note, i) => {
     const middle = middleOf(note)
@@ -272,7 +273,7 @@ export const fixStrays = (notes: ReadonlyArray<ChartNote>): Array<ChartNote> => 
     const octaves = Math.round(off / 12)
     if (Math.abs(off - 12 * octaves) <= OCTAVE_ERROR_SEMITONES) {
       fixed.push({ ...note, midi: note.midi - 12 * octaves })
-    } else if (note.endSeconds - note.startSeconds >= STRAY_SECONDS) {
+    } else if (!dropShort || note.endSeconds - note.startSeconds >= STRAY_SECONDS) {
       fixed.push(note)
     }
   })
@@ -493,7 +494,15 @@ export const linesOf = (
   notes: ReadonlyArray<ChartNote>,
   durationSeconds: number,
   aligned?: AlignedLyrics
-): Array<ChartLine> => {
+): Array<ChartLine> => sourcedLines(lyricLines, notes, durationSeconds, aligned).map(({ line }) => line)
+
+/** `linesOf`, each line with whether the alignment found it in the singing. */
+const sourcedLines = (
+  lyricLines: ReadonlyArray<LyricLine>,
+  notes: ReadonlyArray<ChartNote>,
+  durationSeconds: number,
+  aligned?: AlignedLyrics
+): Array<{ readonly line: ChartLine; readonly found: boolean }> => {
   const offset = aligned?.offsetSeconds ?? 0
   /** Where a line starts: where it was found, else LRCLIB's time moved by the offset. */
   const startOf = (index: number): number | undefined => {
@@ -503,6 +512,7 @@ export const linesOf = (
     return found?.startSeconds ?? line.startSeconds + offset
   }
   const lines: Array<ChartLine> = []
+  const sourced: Array<{ readonly line: ChartLine; readonly found: boolean }> = []
   lyricLines.forEach((line, index) => {
     const start = startOf(index) ?? line.startSeconds
     const end = startOf(index + 1) ?? Math.min(durationSeconds, start + LAST_LINE_SECONDS)
@@ -527,30 +537,16 @@ export const linesOf = (
     const first = words[0]
     const last = words.at(-1)
     if (first === undefined || last === undefined) return
-    lines.push({
+    const chartLine = {
       startSeconds: first.startSeconds,
       endSeconds: last.endSeconds,
       words,
       ...lineNotes(notes, first.startSeconds, last.endSeconds)
-    })
+    }
+    lines.push(chartLine)
+    sourced.push({ line: chartLine, found: found !== undefined })
   })
-  return lines
-}
-
-/**
- * The pitch a stretch of frames holds: the semitone (around `tuning`) the
- * most frames sit on, and the median of those frames, so a scoop into the
- * note or a slide out of it doesn't pull it off.
- */
-const heldPitch = (values: ReadonlyArray<number>, tuning: number): number => {
-  const counts = new Map<number, Array<number>>()
-  for (const value of values) {
-    const step = Math.round(value - tuning)
-    counts.set(step, [...(counts.get(step) ?? []), value])
-  }
-  let best: Array<number> = []
-  for (const held of counts.values()) if (held.length > best.length) best = held
-  return median(best)
+  return sourced
 }
 
 /**
@@ -626,27 +622,27 @@ export const chartOf = (
 ): SongChart => {
   const heard = notesOf(track)
   const durationSeconds = track.midi.length / track.frameRate
-  const timed =
-    lyricLines === null
-      ? []
-      : linesOf(
+  const aligned =
+    lyricLines === null || letters === null
+      ? undefined
+      : alignLyrics(
+          letters,
           lyricLines,
-          heard,
           durationSeconds,
-          letters === null
-            ? undefined
-            : alignLyrics(
-                letters,
-                lyricLines,
-                durationSeconds,
-                heard.map((note) => note.startSeconds)
-              )
+          heard.map((note) => note.startSeconds)
         )
-  const notes = fitNotesToWords(
-    heard,
-    timed.flatMap((line) => line.words),
+  const timed = lyricLines === null ? [] : sourcedLines(lyricLines, heard, durationSeconds, aligned)
+  // Where the alignment found the lines, a note a syllable; elsewhere the notes heard, fitted to the words.
+  const sung = lyricLines === null || aligned === undefined ? [] : syllablesSung(lyricLines, aligned)
+  const { notes: own, claimed } = notesOfSyllables(track, sung, tuningOf(heard))
+  const elsewhere = fitNotesToWords(
+    notesOutside(heard, claimed),
+    timed.flatMap(({ line, found }) => (found ? [] : line.words)),
     track
   )
+  const combined = [...own, ...elsewhere].sort((a, b) => a.startSeconds - b.startSeconds)
+  // The tracker's octave errors are put right among the syllables' notes too; none is dropped: its syllable is sung.
+  const notes = process.env.SYL_OCTAVE === "off" ? combined : fixStrays(fixOctaveSlips(combined), false)
   const lengths = notes.map((note) => note.endSeconds - note.startSeconds)
   const pitches = notes.map((note) => note.midi)
   return {
@@ -655,7 +651,7 @@ export const chartOf = (
     high: notes.length > 0 ? weightedQuantile(pitches, lengths, 0.97) : DEFAULT_HIGH,
     notes,
     // Each line's notes again, as the words added and cut some.
-    lines: timed.map((line) => ({ ...line, ...lineNotes(notes, line.startSeconds, line.endSeconds) }))
+    lines: timed.map(({ line }) => ({ ...line, ...lineNotes(notes, line.startSeconds, line.endSeconds) }))
   }
 }
 
