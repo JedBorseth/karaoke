@@ -6,7 +6,11 @@
  * those; this is the yardstick for anything that changes the notes or the
  * words' times.
  *
- *   node apps/server/scripts/chart-vs-human.ts <dataDir> <evalDir> [videoId…]
+ *   node apps/server/scripts/chart-vs-human.ts [--no-lyrics] <dataDir> <evalDir> [videoId…]
+ *
+ * `--no-lyrics` charts each song as one whose lyrics weren't found: the
+ * notes from the vocals alone (`notesOf`), which is how to judge them
+ * apart from what the words do to them. Its words columns are empty.
  *
  * `<evalDir>/<videoId>/` holds `lyrics.json` (what `GET /lyrics/:videoId`
  * answers) and one or more `ultrastar*.txt`. Never commit those: they hold
@@ -42,9 +46,11 @@ import { chartOf } from "../src/karaoke/chart.ts"
 import { lettersFrom } from "../src/karaoke/letters.ts"
 import { type PitchTrack, pitchTrackOf } from "../src/karaoke/track.ts"
 
-const [dataDir, evalDir, ...only] = process.argv.slice(2)
+const NO_LYRICS = "--no-lyrics"
+const noLyrics = process.argv.includes(NO_LYRICS)
+const [dataDir, evalDir, ...only] = process.argv.slice(2).filter((argument) => argument !== NO_LYRICS)
 if (dataDir === undefined || evalDir === undefined) {
-  console.error("usage: node apps/server/scripts/chart-vs-human.ts <dataDir> <evalDir> [videoId…]")
+  console.error("usage: node apps/server/scripts/chart-vs-human.ts [--no-lyrics] <dataDir> <evalDir> [videoId…]")
   process.exit(2)
 }
 
@@ -340,7 +346,7 @@ for (const id of ids) {
     ? Option.getOrNull(lettersFrom(fs.readFileSync(lettersFile, "utf8")))
     : null
   const lyrics = readJson(path.join(evalDir, id, "lyrics.json")) as { readonly lines: ReadonlyArray<LyricLine> }
-  const chart = chartOf(track, lyrics.lines, letters)
+  const chart = noLyrics ? chartOf(track, null) : chartOf(track, lyrics.lines, letters)
   const frames = Math.ceil((track.midi.length / track.frameRate) * GRID)
   for (const file of charts) {
     const human = readUltrastar(fs.readFileSync(path.join(evalDir, id, file), "utf8"))
