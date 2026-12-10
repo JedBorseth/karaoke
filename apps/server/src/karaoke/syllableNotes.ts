@@ -462,6 +462,7 @@ export const notesOfSyllables = (
       }
     }
     notes[index] = { ...note, midi: nearest?.midi ?? Number.NaN }
+    ;(notes[index] as { unpitched?: boolean }).unpitched = true
   }
   return { notes: notes.filter((note) => !Number.isNaN(note.midi)), claimed }
 }

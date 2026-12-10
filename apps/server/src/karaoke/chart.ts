@@ -7,6 +7,8 @@ import { X } from "./experiment.ts"
 import type { Letters } from "./letters.ts"
 import { segmentNotes } from "./segment.ts"
 import { fitNotesToSyllables } from "./syllableFit.ts"
+import { syllableCount } from "./syllables.ts"
+import { retimeNotes } from "./timing.ts"
 import { heldPitch, notesOfSyllables, notesOutside, startingWhereSung, syllablesSung } from "./syllableNotes.ts"
 import type { PitchTrack } from "./track.ts"
 
@@ -643,10 +645,21 @@ export const chartOf = (
   const combined =
     X.fromSeg === true
       ? fitNotesToSyllables(
-          fitNotesToWords(
-            heard,
-            timed.flatMap(({ line, found }) => (found ? [] : line.words)),
-            track
+          track,
+          ((fitted: Array<ChartNote>) =>
+            X.retimeFirst === undefined
+              ? fitted
+              : retimeNotes(fitted, track, {
+                  words: timed
+                    .flatMap(({ line }) => line.words)
+                    .map((word) => ({ startSeconds: word.startSeconds, syllables: syllableCount(word.text) })),
+                  joinScoops: X.retimeFirst !== "vowels"
+                }))(
+            fitNotesToWords(
+              heard,
+              timed.flatMap(({ line, found }) => (found ? [] : line.words)),
+              track
+            )
           ),
           sung,
           own,
@@ -654,7 +667,34 @@ export const chartOf = (
         )
       : [...clipped(own), ...elsewhere].sort((a, b) => a.startSeconds - b.startSeconds)
   // The tracker's octave errors are put right among the syllables' notes too; none is dropped: its syllable is sung.
-  let notes = fixStrays(fixOctaveSlips(combined), false)
+  const retimeWords = timed
+    .flatMap(({ line }) => line.words)
+    .map((word) => ({ startSeconds: word.startSeconds, syllables: syllableCount(word.text) }))
+  const retimed =
+    X.retime === undefined
+      ? combined
+      : retimeNotes(combined, track, { words: retimeWords, joinScoops: X.retime !== "vowels" })
+  let notes = fixStrays(fixOctaveSlips(retimed), false)
+  if (X.endTrim !== undefined || X.fadeShare !== undefined) {
+    notes = notes.map((note, i) => {
+      const next = notes[i + 1]
+      const beforeRest = next === undefined || next.startSeconds - note.endSeconds > 0.05
+      if (!beforeRest && X.trimAll !== true) return note
+      let end = note.endSeconds
+      if (X.fadeShare !== undefined) {
+        const rate = track.frameRate
+        const from = Math.round(note.startSeconds * rate)
+        const to = Math.round(note.endSeconds * rate)
+        let peak = 0
+        for (let t = from; t < to; t++) peak = Math.max(peak, track.rms[t] ?? 0)
+        let last = to - 1
+        while (last > from && (track.rms[last] ?? 0) < X.fadeShare * peak) last--
+        end = Math.min(end, (last + 1) / rate)
+      }
+      if (X.endTrim !== undefined) end = Math.min(end, note.endSeconds - X.endTrim)
+      return { ...note, endSeconds: Math.max(end, note.startSeconds + Math.min(0.08, note.endSeconds - note.startSeconds)) }
+    })
+  }
   if (X.round === true) {
     const t = tuningOf(notes)
     notes = notes.map((note) => ({ ...note, midi: Math.round(note.midi - t) + t }))

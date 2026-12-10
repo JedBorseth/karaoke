@@ -1,6 +1,7 @@
 import type { ChartNote } from "@karaoke/api"
 import { X } from "./experiment.ts"
 import type { SungSyllable } from "./syllableNotes.ts"
+import type { PitchTrack } from "./track.ts"
 
 /*
  * Experiment: the segmentation's notes (`segment.ts`), fitted to the sung
@@ -10,6 +11,7 @@ import type { SungSyllable } from "./syllableNotes.ts"
 const MIN_SECONDS = 0.06
 
 export const fitNotesToSyllables = (
+  track: PitchTrack,
   heard: ReadonlyArray<ChartNote>,
   syllables: ReadonlyArray<SungSyllable>,
   own: ReadonlyArray<ChartNote>,
@@ -28,9 +30,20 @@ export const fitNotesToSyllables = (
       const off = Math.abs(note.startSeconds - t)
       if (off <= snap && (nearest === -1 || off < Math.abs((notes[nearest]?.startSeconds ?? 0) - t))) nearest = j
     }
+    const onsetNear = (() => {
+      if (track.onset === undefined) return 1
+      const rate = track.frameRate
+      let most = 0
+      const reach = Math.round((X.onsetReach ?? 0.05) * rate)
+      const at = Math.round(t * rate)
+      for (let f = at - reach; f <= at + reach; f++) most = Math.max(most, track.onset[f] ?? 0)
+      return most
+    })()
     if (nearest !== -1) {
       const note = notes[nearest]
       if (note === undefined || X.move === false) continue
+      if (X.moveNeedsOnset !== undefined && onsetNear < X.moveNeedsOnset) continue
+      if (X.moveLegatoOnly === true && !(notes[nearest - 1] !== undefined && (notes[nearest - 1]?.endSeconds ?? 0) >= note.startSeconds - 0.02)) continue
       if (t > note.endSeconds - MIN_SECONDS) continue
       const before = notes[nearest - 1]
       if (before !== undefined && before.endSeconds > t) {
@@ -46,6 +59,7 @@ export const fitNotesToSyllables = (
     const note = notes[inside]
     if (note !== undefined) {
       if (X.cut === false) continue
+      if (X.cutNeedsOnset !== undefined && onsetNear < X.cutNeedsOnset) continue
       notes.splice(inside, 1, { ...note, endSeconds: t }, { ...note, startSeconds: t })
       continue
     }
@@ -53,6 +67,8 @@ export const fitNotesToSyllables = (
     // No note near: the syllable's own note, where nothing else is sung.
     const mine = own.find((other) => Math.abs(other.startSeconds - t) < 1e-6)
     if (mine === undefined) continue
+    if (X.addPitchedOnly === true && (mine as { unpitched?: boolean }).unpitched === true) continue
+    if (X.addMin !== undefined && mine.endSeconds - mine.startSeconds < X.addMin) continue
     const next = notes.find((other) => other.startSeconds > t)
     const end = Math.min(mine.endSeconds, next?.startSeconds ?? Number.POSITIVE_INFINITY)
     if (end - t >= MIN_SECONDS) added.push({ ...mine, endSeconds: end })
