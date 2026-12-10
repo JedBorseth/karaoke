@@ -123,6 +123,30 @@ export const fitNotesToSyllables = (
     }
     fitted = merged
   }
+  if (X.scoop !== undefined) {
+    // A syllable's first note, short and a little below the longer one it leads straight into, is the scoop into that one.
+    const isStart = new Set(lead.map((syllable) => syllable.startSeconds))
+    const out: Array<ChartNote> = []
+    for (let i = 0; i < fitted.length; i++) {
+      const note = fitted[i]
+      const after = fitted[i + 1]
+      if (note === undefined) continue
+      if (
+        after !== undefined &&
+        (X.scoopAny === true || isStart.has(note.startSeconds)) &&
+        !isStart.has(after.startSeconds) &&
+        after.startSeconds - note.endSeconds < 0.02 &&
+        note.endSeconds - note.startSeconds < X.scoop &&
+        after.endSeconds - after.startSeconds > note.endSeconds - note.startSeconds &&
+        after.midi > note.midi &&
+        after.midi - note.midi <= (X.scoopSemis ?? 3.5)
+      ) {
+        out.push({ ...after, startSeconds: note.startSeconds })
+        i++
+      } else out.push(note)
+    }
+    fitted = out
+  }
   if (X.dropFloating === true) {
     // Inside the syllables' time, a note that starts no syllable and doesn't carry one on is someone else's.
     const starts = new Set(lead.map((syllable) => syllable.startSeconds))
