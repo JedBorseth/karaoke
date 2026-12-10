@@ -220,7 +220,8 @@ const nucleiOf = (word: string): Array<Nucleus> => {
     if (after === "") silent = !syllabicL
     else if (after === "s") silent = !syllabicL && !/(?:[szxcg]|ch|sh)$/.test(word.slice(0, last.from))
     else if (after === "d") {
-      silent = !syllabicL && !"td".includes(before) && !(before === "r" && isLetter(twoBefore) && !vowels[last.from - 2])
+      silent =
+        !syllabicL && !"td".includes(before) && !(before === "r" && isLetter(twoBefore) && !vowels[last.from - 2])
     }
     if (silent) nuclei.pop()
   }

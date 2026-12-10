@@ -229,7 +229,8 @@ export const syllablesSung = (
 /** The alignment with each word starting where its first syllable is sung (`syllablesSung`). */
 export const startingWhereSung = (aligned: AlignedLyrics, sung: ReadonlyArray<SungSyllable>): AlignedLyrics => {
   const starts = new Map<string, number>()
-  for (const syllable of sung) if (syllable.first) starts.set(`${syllable.line} ${syllable.word}`, syllable.startSeconds)
+  for (const syllable of sung)
+    if (syllable.first) starts.set(`${syllable.line} ${syllable.word}`, syllable.startSeconds)
   return {
     ...aligned,
     lines: aligned.lines.map((line, index) =>
@@ -300,7 +301,9 @@ export const partsOf = (track: PitchTrack, from: number, to: number, tuning: num
   let start = 0
   let pending = -1
   for (let i = 1; i < pitched.length; i++) {
-    const held = median(smooth.slice(Math.max(start, (pending === -1 ? i : pending) - 15), pending === -1 ? i : pending))
+    const held = median(
+      smooth.slice(Math.max(start, (pending === -1 ? i : pending) - 15), pending === -1 ? i : pending)
+    )
     if (Math.abs((smooth[i] ?? 0) - held) > PART_SEMITONES) {
       if (pending === -1) pending = i
       if ((pitched[i]?.t ?? 0) - (pitched[pending]?.t ?? 0) + 1 >= holdFrames) {
@@ -337,7 +340,8 @@ export const partsOf = (track: PitchTrack, from: number, to: number, tuning: num
     let short = -1
     parts.forEach((part, i) => {
       const length = part.to - part.from
-      if (length < minFrames && (short === -1 || length < (parts[short]?.to ?? 0) - (parts[short]?.from ?? 0))) short = i
+      if (length < minFrames && (short === -1 || length < (parts[short]?.to ?? 0) - (parts[short]?.from ?? 0)))
+        short = i
     })
     if (short === -1 || parts.length === 1) break
     const part = parts[short]

@@ -75,14 +75,17 @@ describe("when the syllables are sung", () => {
       alignedOf([[heard(1, 1.1), heard(1.5, 1.6), heard(2, 2.1, 2.3, 2.4, 2.44, 2.48)]]),
       track
     )
-    assert.deepStrictEqual(startsOf(sung), [
-      // A word that starts with a consonant: where the consonant is heard.
-      1,
-      // One that starts with a vowel is heard late.
-      1.45,
-      // "ta-king": the k is heard early and the i late, so between them.
-      2, 2.35
-    ])
+    assert.deepStrictEqual(
+      startsOf(sung),
+      [
+        // A word that starts with a consonant: where the consonant is heard.
+        1,
+        // One that starts with a vowel is heard late.
+        1.45,
+        // "ta-king": the k is heard early and the i late, so between them.
+        2, 2.35
+      ]
+    )
     assert.deepStrictEqual(
       sung.map((syllable) => [syllable.word, syllable.first]),
       [

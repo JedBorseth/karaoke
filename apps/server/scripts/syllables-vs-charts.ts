@@ -28,7 +28,9 @@ const flag = (name: string): string | undefined => {
 }
 const chartsDir = args[0]
 if (chartsDir === undefined) {
-  console.error("usage: node apps/server/scripts/syllables-vs-charts.ts <chartsDir> [--half 0|1] [--worst 60] [--word w]")
+  console.error(
+    "usage: node apps/server/scripts/syllables-vs-charts.ts <chartsDir> [--half 0|1] [--worst 60] [--word w]"
+  )
   process.exit(2)
 }
 const half = flag("half")
@@ -152,7 +154,9 @@ for (const [word, counts] of seen) {
 }
 const percent = (part: number, whole: number) => `${((100 * part) / Math.max(1, whole)).toFixed(2)}%`
 console.log(`${charts} charts, ${total} words (${seen.size} different)`)
-console.log(`same count as the chart:  ${percent(agreed, total)}   (vowel groups, as before: ${percent(agreedOld, total)})`)
+console.log(
+  `same count as the chart:  ${percent(agreed, total)}   (vowel groups, as before: ${percent(agreedOld, total)})`
+)
 console.log(`ceiling (each word's most common count): ${percent(ceiling, total)}`)
 console.log(
   `words of more than one syllable: ${percent(longerAgreed, longer)} of ${longer}   (before: ${percent(longerOld, longer)})`
