@@ -7,62 +7,81 @@ import type { PitchTrack } from "./track.ts"
  * The melody's notes from the syllables that are sung, where the lyrics
  * were lined up with the singing (`align.ts`): a person charting a song
  * writes a note a syllable, and more only where a syllable is carried over
- * several pitches. So the lyrics say how many notes there are, the
- * alignment's letters say when each syllable starts, and the pitch track
- * says how long it is held and on what pitch.
+ * several pitches (a melisma). So the lyrics say how many notes there are
+ * (`syllables.ts`), the alignment's letters say when each syllable starts,
+ * and the pitch track says where its voice starts, how long it is held and
+ * on what pitch.
  *
- * Against hand-made charts, a syllable's first letter as the alignment
- * heard it is within 100 ms of the note's start for 84% of syllables; the
- * nearest note cut from the pitch track alone (`notesOf`) for 62%. Snapping
- * the letter's time to where the voice starts or the pitch moves doesn't
- * come closer, so the letter's time is the note's start as it is.
+ * Against hand-made charts, a syllable's start found this way is within
+ * 100 ms of the note's for 86% of syllables (92% once each chart's own
+ * drift against our copy of the song is taken out); the nearest note cut
+ * from the pitch track alone (`notesOf` in `chart.ts`) for 62%.
  *
  * Where no line was found (no lyrics, a line the model wasn't sure of,
  * backing vocals in parentheses, singing between the lines) the notes cut
  * from the pitch track stay: `notesOutside`.
  */
 
-const env = (name: string, otherwise: number): number => Number(process.env[name] ?? otherwise)
-
 /** A syllable's note ends where the voice rests this long. */
-const REST_SECONDS = env("SYL_REST", 0.2)
+const REST_SECONDS = 0.15
 /** A syllable needs this many pitched frames to say what its pitch is. */
-const MIN_FRAMES = env("SYL_MINFRAMES", 2)
+const MIN_FRAMES = 2
 /** The shortest note. */
 const MIN_NOTE_SECONDS = 0.08
-/** A syllable with no voice this long after it starts isn't sung where it was heard. */
-const VOICE_WITHIN_SECONDS = env("SYL_VOICEWITHIN", 0.3)
+/** A syllable with no voice this long after it starts has none of its own. */
+const VOICE_WITHIN_SECONDS = 0.3
 /** A note cut from the pitch track is kept outside the syllables' notes when this much of it is left. */
-const MIN_OUTSIDE_SECONDS = env("SYL_MINOUT", 0.15)
+const MIN_OUTSIDE_SECONDS = 0.15
+
 /** Semitones from the pitch a syllable holds that count as a second one. */
-const PART_SEMITONES = env("SYL_PART_ST", 1)
+const PART_SEMITONES = 1
 /** A second pitch held this long is a note of its own (a melisma); shorter is a scoop, a fall or vibrato. */
-const PART_HOLD_SECONDS = env("SYL_PART_HOLD", 0.1)
+const PART_HOLD_SECONDS = 0.15
 /** Each part of a syllable carried over several pitches is at least this long. */
-const MIN_PART_SECONDS = env("SYL_PART_MIN", 0.12)
+const MIN_PART_SECONDS = 0.12
 /** Parts this close in pitch are one. */
-const SAME_PART_SEMITONES = env("SYL_PART_SAME", 0.7)
-/** A first part shorter than this, a step of at most `SCOOP_SEMITONES` below a longer one, is the scoop into it. */
-const SCOOP_SECONDS = env("SYL_SCOOP", 0)
-const SCOOP_SEMITONES = env("SYL_SCOOP_ST", 3.5)
-/** A last part shorter than this, below a longer one, is the fall off it. */
-const FALL_SECONDS = env("SYL_FALL", 0)
+const SAME_PART_SEMITONES = 0.7
+/**
+ * Parts further apart than this aren't a melisma but the tracker's leap (an
+ * octave slip, the harmony's line): people carry a syllable by steps (of
+ * 339 carried notes in seven hand-made charts, none moved more than 5).
+ */
+const LEAP_SEMITONES = 5.5
+/** A first part shorter than this, at most `SCOOP_SEMITONES` below a longer one, is the scoop into it. */
+const SCOOP_SECONDS = 0.2
+const SCOOP_SEMITONES = 3.5
+
+/** The voice within this long before a syllable makes it one sung straight on from the one before. */
+const LEGATO_SECONDS = 0.05
+/** After a silence, a syllable's voice is looked for this long after its first letter. */
+const ONSET_REACH_SECONDS = 0.2
+/**
+ * How late the model hears a word's first vowel when it is sung straight on
+ * from the word before (the median over seven charted songs was 56 ms, and
+ * late in every one).
+ */
+const LATE_VOWEL_SECONDS = 0.05
+/** Syllables are at least this far apart. */
+const MIN_APART_SECONDS = 0.04
 /** A syllable with no voice of its own, starting this soon after the voice before it stops, was sung at that voice's end. */
-const TAIL_GAP_SECONDS = env("SYL_TAIL_GAP", 0.08)
-/** Where it starts is looked for this far back in the note before it. */
-const TAIL_SEARCH_SECONDS = env("SYL_TAIL_SEARCH", 0.2)
+const TAIL_GAP_SECONDS = 0.08
+/** Where it starts is looked for this far back in that voice. */
+const TAIL_SEARCH_SECONDS = 0.2
 /** The voice dips between two syllables to this share of what it is either side. */
-const DIP_SHARE = env("SYL_DIP", 0.8)
+const DIP_SHARE = 0.8
 /** A syllable with no pitch to be heard is as long as this at most, at the pitch of the note nearest it within `NEIGHBOUR_SECONDS`. */
-const UNPITCHED_SECONDS = env("SYL_UNPITCHED", 0.2)
-const NEIGHBOUR_SECONDS = env("SYL_NEIGHBOUR", 1)
+const UNPITCHED_SECONDS = 0.2
+const NEIGHBOUR_SECONDS = 1
 
 export interface SungSyllable {
   readonly startSeconds: number
-  /** The lyric line it is in. */
+  /** The lyric line it is in, and the word in that line. */
   readonly line: number
-  /** Whether words that weren't heard come between it and the next: what is sung there isn't its to speak for. */
-  readonly gapAfter: boolean
+  readonly word: number
+  /** Whether it starts its word. */
+  readonly first: boolean
+  /** Whether its word is in parentheses: backing vocals, ad-libs. */
+  readonly backing: boolean
 }
 
 /** Which of a line's words are in parentheses: backing vocals, ad-libs. */
@@ -76,37 +95,157 @@ export const inParentheses = (words: ReadonlyArray<string>): Array<boolean> => {
   })
 }
 
-/**
- * When each syllable of the lines the alignment found is sung, in order.
- * Words in parentheses are left out: they are sung behind the lead or
- * between its lines, and a hand-made chart follows the lead.
- */
-export const syllablesSung = (lyricLines: ReadonlyArray<LyricLine>, aligned: AlignedLyrics): Array<SungSyllable> => {
-  const sung: Array<SungSyllable> = []
-  const gapBefore = () => {
-    const last = sung.at(-1)
-    if (last !== undefined) sung[sung.length - 1] = { ...last, gapAfter: true }
+interface Voice {
+  /** The first and last pitched frames; -1 when there are none. */
+  readonly first: number
+  readonly last: number
+  readonly count: number
+}
+
+/** The voice between `startSeconds` and `nextSeconds`: its pitched frames, up to where it rests. */
+const voiceIn = (track: PitchTrack, startSeconds: number, nextSeconds: number): Voice => {
+  const rate = track.frameRate
+  const from = Math.max(0, Math.round(startSeconds * rate))
+  const to = Math.min(track.midi.length, Math.round(nextSeconds * rate))
+  const restFrames = Math.round(REST_SECONDS * rate)
+  let first = -1
+  let last = -1
+  let count = 0
+  for (let t = from; t < to; t++) {
+    if (Number.isNaN(track.midi[t] ?? Number.NaN)) {
+      if (first === -1 ? (t - from) / rate > VOICE_WITHIN_SECONDS : t - last > restFrames) break
+      continue
+    }
+    if (first === -1) first = t
+    last = t
+    count++
   }
+  return { first, last, count }
+}
+
+/** Where the voice dips most between frames `from` and `to`, when it dips to `DIP_SHARE` of what it is either side in `voice`; else -1. */
+const dipIn = (track: PitchTrack, from: number, to: number, voice: Voice): number => {
+  let lowest = -1
+  for (let t = from; t < to; t++) {
+    if (lowest === -1 || (track.rms[t] ?? 0) < (track.rms[lowest] ?? 0)) lowest = t
+  }
+  if (lowest === -1) return -1
+  let before = 0
+  let after = 0
+  for (let t = voice.first; t < lowest; t++) before = Math.max(before, track.rms[t] ?? 0)
+  for (let t = lowest + 1; t <= voice.last; t++) after = Math.max(after, track.rms[t] ?? 0)
+  return (track.rms[lowest] ?? 0) <= DIP_SHARE * Math.min(before, after) ? lowest : -1
+}
+
+/**
+ * When each syllable of the lines the alignment found is sung, in order:
+ * from when its letters were heard, set against the voice, as people place
+ * a note (measured against hand-made charts with each chart's own drift
+ * taken out: within 100 ms for 92% of syllables, from 89% for the first
+ * letter's time alone, and within 50 ms for 75%, from 68%):
+ *
+ * - after a silence, a note starts where its pitch does: where the voice
+ *   starts, or at the syllable's vowel when that is heard sooner;
+ * - sung straight on from the syllable before, there is no such mark, and
+ *   the letters are all there is: the first letter's time at the start of
+ *   a word, halfway between the first letter and the vowel inside one (the
+ *   model hears a consonant between two vowels early), and a little before
+ *   the letter for a word that starts with a vowel (it hears that late, as
+ *   the vowel takes over from the sound before);
+ * - a syllable with no voice of its own that starts right where the voice
+ *   before it stops was sung at the end of that voice (a short "a" or "is"
+ *   heard in the consonant after it): it starts where the voice dips
+ *   between the two, or takes the last third of it.
+ */
+export const syllablesSung = (
+  lyricLines: ReadonlyArray<LyricLine>,
+  aligned: AlignedLyrics,
+  track: PitchTrack
+): Array<SungSyllable> => {
+  const rate = track.frameRate
+  const pitched = (frame: number) => !Number.isNaN(track.midi[frame] ?? Number.NaN)
+  const startOf = (letter: number, vowel: number, first: boolean): number => {
+    const at = Math.round(letter * rate)
+    let legato = false
+    for (let t = at - Math.round(LEGATO_SECONDS * rate); t < at - 1; t++) legato ||= pitched(t)
+    if (!legato) {
+      for (let t = at; t <= Math.round((letter + ONSET_REACH_SECONDS) * rate); t++) {
+        if (pitched(t)) return Math.max(letter, Math.min(vowel, t / rate))
+      }
+      return letter
+    }
+    if (!first) return (letter + vowel) / 2
+    return vowel === letter ? letter - LATE_VOWEL_SECONDS : letter
+  }
+  const sung: Array<SungSyllable> = []
   lyricLines.forEach((line, index) => {
     const found = aligned.lines[index]
     if (found === undefined) return
     const words = wordsOf(line.text)
-    const backing = process.env.SYL_PARENS === "keep" ? words.map(() => false) : inParentheses(words)
+    const backing = inParentheses(words)
     words.forEach((text, word) => {
       const heard = found.words[word]
-      if (heard === undefined || backing[word] === true) {
-        gapBefore()
-        return
-      }
-      for (const syllable of sungSyllables(text)) {
-        const at = heard.letterSeconds[syllable.letter]
-        if (at === undefined) continue
+      if (heard === undefined) return
+      sungSyllables(text).forEach((syllable, k) => {
+        const letter = heard.letterSeconds[syllable.letter]
+        if (letter === undefined) return
+        const start = startOf(letter, heard.letterSeconds[syllable.vowel] ?? letter, k === 0)
         const before = sung.at(-1)?.startSeconds ?? Number.NEGATIVE_INFINITY
-        if (at > before) sung.push({ startSeconds: at, line: index, gapAfter: false })
-      }
+        // Never before the one before; a word's first syllable stays, late if it must, so the word has a start.
+        if (start >= before + MIN_APART_SECONDS || k === 0) {
+          sung.push({
+            startSeconds: Math.max(start, before + MIN_APART_SECONDS),
+            line: index,
+            word,
+            first: k === 0,
+            backing: backing[word] === true
+          })
+        }
+      })
     })
   })
+  // The lead's syllables with no voice of their own, sung at the end of the voice before.
+  const lead = sung.flatMap((syllable, i) => (syllable.backing ? [] : [i]))
+  const minFrames = Math.round(MIN_NOTE_SECONDS * rate)
+  lead.forEach((at, k) => {
+    const syllable = sung[at]
+    const before = sung[lead[k - 1] ?? -1]
+    if (syllable === undefined || before === undefined) return
+    const next = sung[lead[k + 1] ?? -1]?.startSeconds ?? Number.POSITIVE_INFINITY
+    if (voiceIn(track, syllable.startSeconds, next).count >= MIN_FRAMES) return
+    const voice = voiceIn(track, before.startSeconds, syllable.startSeconds)
+    const voiceEnd = (voice.last + 1) / rate
+    if (voice.count < MIN_FRAMES || syllable.startSeconds - voiceEnd > TAIL_GAP_SECONDS) return
+    const from = Math.max(voice.first + minFrames, Math.round((voiceEnd - TAIL_SEARCH_SECONDS) * rate))
+    const to = voice.last + 1 - Math.round(minFrames / 2)
+    if (to <= from) return
+    const dip = dipIn(track, from, to, voice)
+    const cut = dip === -1 ? Math.max(from, voice.last + 1 - Math.round((voice.last + 1 - voice.first) / 3)) : dip
+    if (cut / rate >= before.startSeconds + MIN_APART_SECONDS) sung[at] = { ...syllable, startSeconds: cut / rate }
+  })
   return sung
+}
+
+/** The alignment with each word starting where its first syllable is sung (`syllablesSung`). */
+export const startingWhereSung = (aligned: AlignedLyrics, sung: ReadonlyArray<SungSyllable>): AlignedLyrics => {
+  const starts = new Map<string, number>()
+  for (const syllable of sung) if (syllable.first) starts.set(`${syllable.line} ${syllable.word}`, syllable.startSeconds)
+  return {
+    ...aligned,
+    lines: aligned.lines.map((line, index) =>
+      line === undefined
+        ? undefined
+        : {
+            ...line,
+            words: line.words.map((word, w) => {
+              const start = starts.get(`${index} ${w}`)
+              return word === undefined || start === undefined
+                ? word
+                : { ...word, startSeconds: start, endSeconds: Math.max(word.endSeconds, start) }
+            })
+          }
+    )
+  }
 }
 
 const median = (values: ReadonlyArray<number>): number => {
@@ -141,8 +280,10 @@ interface Part {
 /**
  * The pitches the voice settles on between frames `from` and `to`, in turn:
  * one, unless it moves `PART_SEMITONES` away and holds there. What is too
- * short to be a note goes to the part beside it: a scoop into the note to
- * the note, a fall off it to the note before.
+ * short to be a note goes to the part beside it (a fall off a note to the
+ * note), a short step up into a longer part is the scoop into it, and a
+ * leap no voice makes within a syllable is the tracker's. None when there
+ * is no pitch.
  */
 export const partsOf = (track: PitchTrack, from: number, to: number, tuning: number): Array<Part> => {
   const rate = track.frameRate
@@ -208,7 +349,7 @@ export const partsOf = (track: PitchTrack, from: number, to: number, tuning: num
     else if (Math.abs(before.midi - part.midi) <= Math.abs(after.midi - part.midi)) join(short - 1, short, short - 1)
     else join(short, short + 1, short + 1)
   }
-  // A short step up into a longer note is a scoop; a short step down off one, a fall.
+  // A short step up into a longer note is the scoop into it.
   const scoop = parts[0]
   const into = parts[1]
   if (
@@ -221,17 +362,6 @@ export const partsOf = (track: PitchTrack, from: number, to: number, tuning: num
   ) {
     join(0, 1, 1)
   }
-  const fall = parts.at(-1)
-  const off = parts.at(-2)
-  if (
-    fall !== undefined &&
-    off !== undefined &&
-    fall.to - fall.from < FALL_SECONDS * rate &&
-    off.to - off.from > fall.to - fall.from &&
-    fall.midi < off.midi
-  ) {
-    join(parts.length - 2, parts.length - 1, parts.length - 2)
-  }
   for (let i = parts.length - 2; i >= 0; i--) {
     const part = parts[i]
     const after = parts[i + 1]
@@ -242,141 +372,73 @@ export const partsOf = (track: PitchTrack, from: number, to: number, tuning: num
       if (joined !== undefined) joined.midi = pitchOf(joined.a, joined.b)
     }
   }
-  return parts.map(({ from, to, midi }) => ({ from, to, midi }))
-}
-
-interface Voice {
-  /** The syllable's first and last pitched frames; -1 when it has none. */
-  first: number
-  last: number
-  count: number
-}
-
-/** Where the voice dips most between frames `from` and `to`, when it dips to `DIP_SHARE` of what it is either side; else -1. */
-const dipIn = (track: PitchTrack, from: number, to: number, runFrom: number, runTo: number): number => {
-  let lowest = -1
-  for (let t = from; t < to; t++) {
-    if (lowest === -1 || (track.rms[t] ?? 0) < (track.rms[lowest] ?? 0)) lowest = t
+  // A leap inside a syllable is the tracker's, not a melisma: the shorter side of it goes to the longer.
+  for (let i = 0; i + 1 < parts.length; ) {
+    const part = parts[i]
+    const after = parts[i + 1]
+    if (part !== undefined && after !== undefined && Math.abs(part.midi - after.midi) > LEAP_SEMITONES) {
+      join(i, i + 1, part.to - part.from >= after.to - after.from ? i : i + 1)
+      i = Math.max(0, i - 1)
+    } else i++
   }
-  if (lowest === -1) return -1
-  let before = 0
-  let after = 0
-  for (let t = runFrom; t < lowest; t++) before = Math.max(before, track.rms[t] ?? 0)
-  for (let t = lowest + 1; t < runTo; t++) after = Math.max(after, track.rms[t] ?? 0)
-  return (track.rms[lowest] ?? 0) <= DIP_SHARE * Math.min(before, after) ? lowest : -1
+  return parts.map(({ from, to, midi }) => ({ from, to, midi }))
 }
 
 /**
  * The syllables' notes, and the time they speak for (`claimed`, spans in
  * order): each syllable's note runs from where it starts to where its
  * voice rests or the next syllable starts, at the pitch it holds, and is
- * more than one note where it settles on more than one pitch.
- *
- * A syllable with no voice of its own that starts right where the voice
- * before it stops was sung at the end of that voice (the model hears a
- * short "a" or "is" late, in the consonant after it): it takes the end of
- * the note before, from where the voice dips between them. One with no
- * pitch to be heard at all (whispered, spoken) gets a short note at the
- * pitch of the note nearest it.
+ * more than one note where it settles on more than one pitch (`partsOf`).
+ * A syllable with no pitch to be heard (whispered, spoken) gets a short
+ * note at the pitch of the note nearest it: it is sung, and a hand-made
+ * chart has a note there. Words in parentheses get none here: they are
+ * sung behind the lead or between its lines.
  */
 export const notesOfSyllables = (
   track: PitchTrack,
-  sung: ReadonlyArray<SungSyllable>,
-  tuning: number,
-  debug?: Array<string>
+  syllables: ReadonlyArray<SungSyllable>,
+  tuning: number
 ): { readonly notes: Array<ChartNote>; readonly claimed: Array<readonly [number, number]> } => {
+  const sung = syllables.filter((syllable) => !syllable.backing)
   const rate = track.frameRate
-  const frames = track.midi.length
-  const restFrames = Math.round(REST_SECONDS * rate)
-  const starts = sung.map((syllable) => syllable.startSeconds)
-  const nextOf = (i: number) => starts[i + 1] ?? Number.POSITIVE_INFINITY
-  const voiceIn = (startSeconds: number, nextSeconds: number): Voice => {
-    const from = Math.max(0, Math.round(startSeconds * rate))
-    const to = Math.min(frames, Math.round(nextSeconds * rate))
-    const voice: Voice = { first: -1, last: -1, count: 0 }
-    for (let t = from; t < to; t++) {
-      if (Number.isNaN(track.midi[t] ?? Number.NaN)) {
-        if (voice.first === -1 ? (t - from) / rate > VOICE_WITHIN_SECONDS : t - voice.last > restFrames) break
-        continue
-      }
-      if (voice.first === -1) voice.first = t
-      voice.last = t
-      voice.count++
-    }
-    return voice
-  }
-  const voices = sung.map((syllable, i) => voiceIn(syllable.startSeconds, nextOf(i)))
-  const stolen = new Set<number>()
-  // A syllable with no voice takes the end of the voice before it.
-  if (process.env.SYL_TAIL !== "off") {
-    sung.forEach((_, i) => {
-      const voice = voices[i]
-      const before = voices[i - 1]
-      const start = starts[i] ?? 0
-      if (voice === undefined || before === undefined || voice.count >= MIN_FRAMES || before.count < MIN_FRAMES) return
-      const beforeEnd = (before.last + 1) / rate
-      if (start - beforeEnd > TAIL_GAP_SECONDS) return
-      const beforeStart = starts[i - 1] ?? 0
-      const minFrames = Math.round(MIN_NOTE_SECONDS * rate)
-      const searchFrom = Math.max(before.first + minFrames, Math.round((beforeEnd - TAIL_SEARCH_SECONDS) * rate))
-      const searchTo = before.last + 1 - Math.round(minFrames / 2)
-      if (searchTo <= searchFrom) return
-      let cut = dipIn(track, searchFrom, searchTo, before.first, before.last + 1)
-      if (cut === -1) {
-        // No dip: the last third of the voice before, at most the search's length.
-        const length = before.last + 1 - Math.max(before.first, Math.round(beforeStart * rate))
-        cut = Math.max(searchFrom, before.last + 1 - Math.round(length / 3))
-      }
-      stolen.add(i)
-      starts[i] = cut / rate
-      voices[i - 1] = voiceIn(beforeStart, cut / rate)
-      voices[i] = voiceIn(cut / rate, nextOf(i))
-    })
-  }
   const notes: Array<ChartNote> = []
   const claimed: Array<[number, number]> = []
   const unpitched: Array<number> = []
-  const sources: Array<string> = []
   sung.forEach((syllable, i) => {
-    const start = starts[i] ?? syllable.startSeconds
-    const next = nextOf(i)
-    const voice = voices[i]
+    const start = syllable.startSeconds
+    const nextSyllable = sung[i + 1]
+    const next = nextSyllable?.startSeconds ?? Number.POSITIVE_INFINITY
+    const voice = voiceIn(track, start, next)
     let end = start
-    if (voice !== undefined && voice.count >= MIN_FRAMES) {
+    if (voice.count >= MIN_FRAMES) {
       end = Math.min(next, Math.max((voice.last + 1) / rate, start + MIN_NOTE_SECONDS))
-      const parts = process.env.SYL_PARTS === "off" ? [] : partsOf(track, voice.first, voice.last + 1, tuning)
+      const parts = partsOf(track, voice.first, voice.last + 1, tuning)
       if (parts.length <= 1) {
         const values: Array<number> = []
         for (let t = voice.first; t <= voice.last; t++) {
           const midi = track.midi[t] ?? Number.NaN
           if (!Number.isNaN(midi)) values.push(midi)
         }
-        sources.push(stolen.has(i) ? "tail" : "syllable")
         notes.push({ startSeconds: start, endSeconds: end, midi: heldPitch(values, tuning) })
       } else {
         parts.forEach((part, k) => {
           const from = k === 0 ? start : part.from / rate
           const to = k === parts.length - 1 ? end : (parts[k + 1]?.from ?? part.to) / rate
-          if (to > from) {
-            sources.push(k === 0 ? "syllable-first" : "part")
-            notes.push({ startSeconds: from, endSeconds: to, midi: part.midi })
-          }
+          if (to > from) notes.push({ startSeconds: from, endSeconds: to, midi: part.midi })
         })
       }
-    } else if (UNPITCHED_SECONDS > 0) {
+    } else {
       end = Math.min(next, start + UNPITCHED_SECONDS)
       if (end - start >= MIN_NOTE_SECONDS) {
         unpitched.push(notes.length)
-        sources.push("unpitched")
         notes.push({ startSeconds: start, endSeconds: end, midi: Number.NaN })
       }
     }
-    // Up to the next syllable of its line, what is heard is this syllable's or nobody's.
-    const nextSyllable = sung[i + 1]
-    const until =
-      nextSyllable !== undefined && nextSyllable.line === syllable.line && !syllable.gapAfter && process.env.SYL_CLAIM !== "notes"
-        ? next
-        : end
+    // Up to the next syllable of its line, what is heard is this syllable's or nobody's; not across
+    // words that weren't heard or backing vocals, where what is sung isn't this syllable's.
+    const follows =
+      nextSyllable !== undefined && nextSyllable.line === syllable.line && nextSyllable.word <= syllable.word + 1
+    const until = follows ? next : end
     const last = claimed.at(-1)
     if (last !== undefined && last[1] >= start) last[1] = Math.max(last[1], until)
     else if (until > start) claimed.push([start, until])
@@ -397,7 +459,6 @@ export const notesOfSyllables = (
     }
     notes[index] = { ...note, midi: nearest?.midi ?? Number.NaN }
   }
-  if (debug !== undefined) notes.forEach((note, k) => !Number.isNaN(note.midi) && debug.push(sources[k] ?? "?"))
   return { notes: notes.filter((note) => !Number.isNaN(note.midi)), claimed }
 }
 

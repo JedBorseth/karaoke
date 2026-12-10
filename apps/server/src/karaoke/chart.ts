@@ -4,7 +4,7 @@ import type { Chart, ChartLine, ChartNote, ChartWord, KeyShift, LyricLine, SongI
 import { transposeSemitones } from "@karaoke/dsp"
 import { type AlignedLine, type AlignedLyrics, alignLyrics, wordsOf } from "./align.ts"
 import type { Letters } from "./letters.ts"
-import { heldPitch, notesOfSyllables, notesOutside, syllablesSung } from "./syllableNotes.ts"
+import { heldPitch, notesOfSyllables, notesOutside, startingWhereSung, syllablesSung } from "./syllableNotes.ts"
 import type { PitchTrack } from "./track.ts"
 
 /*
@@ -622,7 +622,7 @@ export const chartOf = (
 ): SongChart => {
   const heard = notesOf(track)
   const durationSeconds = track.midi.length / track.frameRate
-  const aligned =
+  const heardLetters =
     lyricLines === null || letters === null
       ? undefined
       : alignLyrics(
@@ -631,9 +631,10 @@ export const chartOf = (
           durationSeconds,
           heard.map((note) => note.startSeconds)
         )
-  const timed = lyricLines === null ? [] : sourcedLines(lyricLines, heard, durationSeconds, aligned)
   // Where the alignment found the lines, a note a syllable; elsewhere the notes heard, fitted to the words.
-  const sung = lyricLines === null || aligned === undefined ? [] : syllablesSung(lyricLines, aligned)
+  const sung = lyricLines === null || heardLetters === undefined ? [] : syllablesSung(lyricLines, heardLetters, track)
+  const aligned = heardLetters === undefined ? undefined : startingWhereSung(heardLetters, sung)
+  const timed = lyricLines === null ? [] : sourcedLines(lyricLines, heard, durationSeconds, aligned)
   const { notes: own, claimed } = notesOfSyllables(track, sung, tuningOf(heard))
   const elsewhere = fitNotesToWords(
     notesOutside(heard, claimed),
@@ -642,7 +643,7 @@ export const chartOf = (
   )
   const combined = [...own, ...elsewhere].sort((a, b) => a.startSeconds - b.startSeconds)
   // The tracker's octave errors are put right among the syllables' notes too; none is dropped: its syllable is sung.
-  const notes = process.env.SYL_OCTAVE === "off" ? combined : fixStrays(fixOctaveSlips(combined), false)
+  const notes = fixStrays(fixOctaveSlips(combined), false)
   const lengths = notes.map((note) => note.endSeconds - note.startSeconds)
   const pitches = notes.map((note) => note.midi)
   return {
