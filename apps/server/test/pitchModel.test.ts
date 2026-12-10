@@ -47,8 +47,13 @@ describe("SwiftF0's pitch track", () => {
     for (const t of [0, 1874, 1875, 2500, 3000, 3998]) {
       assert.closeTo(track.midi[t] ?? Number.NaN, 69 + 12 * Math.log2((100 + t) / 440), 1e-4)
     }
-    // Unsure frames are unvoiced.
+    // Unsure frames are unvoiced: their pitch is kept apart, with how sure the tracker was of every frame.
     assert.isTrue(Number.isNaN(track.midi[3001] ?? 0))
+    assert.closeTo(track.faint?.[3001] ?? Number.NaN, 69 + 12 * Math.log2(3101 / 440), 1e-4)
+    assert.isTrue(Number.isNaN(track.faint?.[3000] ?? 0))
+    assert.closeTo(track.confidence?.[3001] ?? 0, 0.2, 1e-6)
+    assert.closeTo(track.confidence?.[3000] ?? 0, 0.9, 1e-6)
+    assert.strictEqual(track.onset?.length, frames)
   })
 
   it("keeps silence unvoiced whatever the model says, and says what heard it in pitch.json", async () => {
@@ -62,8 +67,20 @@ describe("SwiftF0's pitch track", () => {
     assert.isTrue(Number.isNaN(track.midi[2] ?? 0))
     assert.closeTo(track.midi[7] ?? 0, 57, 1e-4)
     assert.closeTo(track.rms[7] ?? 0, 0.2, 1e-6)
+    assert.strictEqual(track.confidence?.[2], 0)
+    // The voice starting at frame 5 is the one onset.
+    const onset = Array.from(track.onset ?? [])
+    assert.isTrue(Math.max(...onset.slice(4, 8)) > 1 && Math.max(...onset.slice(0, 3)) === 0, `onsets ${onset}`)
     const back = pitchTrackOf(pitchTrackText(track))
     assert.isTrue(Option.isSome(back) && isCurrentTracker(back.value))
+    const kept = Option.getOrThrow(back)
+    assert.closeTo(kept.confidence?.[7] ?? 0, 1, 1e-6)
+    assert.isTrue(Number.isNaN(kept.faint?.[7] ?? 0))
+    assert.closeTo(kept.onset?.[5] ?? 0, track.onset?.[5] ?? 0, 0.005)
+    // A SwiftF0 track from before it kept its confidence and onsets still loads, to be heard again.
+    const { confidence: _, faint: __, onset: ___, ...older } = track
+    const old = pitchTrackOf(pitchTrackText(older))
+    assert.isTrue(Option.isSome(old) && !isCurrentTracker(old.value) && old.value.tracker === PITCH_TRACKER)
     // Tracks from before SwiftF0 say nothing of their tracker: YIN.
     const yin = pitchTrackOf(pitchTrackText({ frameRate: 100, midi: Float32Array.of(60), rms: Float32Array.of(0.1) }))
     assert.isTrue(Option.isSome(yin) && !isCurrentTracker(yin.value))

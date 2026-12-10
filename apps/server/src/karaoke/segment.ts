@@ -43,8 +43,14 @@ export interface SegmentCosts {
   /** The tracker's confidence at which a frame starts to count as voice, and at which it counts in full. */
   readonly faintConfidence: number
   readonly sureConfidence: number
-  /** What a frame of voice costs silence, and a frame of silence a note. The other costs are in these. */
-  readonly voicing: number
+  /**
+   * What a frame of voice costs silence, and a frame without one costs a
+   * note. A voiced frame costs silence more than a note it slides through
+   * (so a scoop stays with its note), less than a note it sits far off (so
+   * a stray frame at a note's edge is left out).
+   */
+  readonly voice: number
+  readonly unvoiced: number
   /** What a frame a semitone off costs a note; it grows with the square of the distance. */
   readonly pitch: number
   /** Semitones past which a frame is no further off: an outlier. */
@@ -76,7 +82,8 @@ export const SEGMENT_COSTS: SegmentCosts = {
   gateShare: 0.08,
   faintConfidence: 0.2,
   sureConfidence: 0.5,
-  voicing: 1,
+  voice: 1.5,
+  unvoiced: 1,
   pitch: 1,
   capSemitones: 1.5,
   octave: 0.5,
@@ -212,7 +219,7 @@ export const heldOf = (track: PitchTrack, costs: SegmentCosts = SEGMENT_COSTS): 
       }
     }
     const silence = cost[0] ?? Number.POSITIVE_INFINITY
-    next[0] = Math.min(silence, cheapestCost) + perFrame * ((costs as { rest?: number }).rest ?? costs.voicing) * voiced
+    next[0] = Math.min(silence, cheapestCost) + perFrame * costs.voice * voiced
     cameFrom[t * width] = silence <= cheapestCost ? 0 : cheapest
     for (let s = 1; s < width; s++) {
       let from = s
@@ -231,7 +238,7 @@ export const heldOf = (track: PitchTrack, costs: SegmentCosts = SEGMENT_COSTS): 
         const octaveOff = Math.min((distance - 12) ** 2, (distance + 12) ** 2) + costs.octave
         off = Math.min(distance * distance, cap, octaveOff)
       }
-      next[s] = least + perFrame * (costs.voicing * (1 - voiced) + costs.pitch * weight * off)
+      next[s] = least + perFrame * (costs.unvoiced * (1 - voiced) + costs.pitch * weight * off)
       cameFrom[t * width + s] = from
     }
     const swap = cost

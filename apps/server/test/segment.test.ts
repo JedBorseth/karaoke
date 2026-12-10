@@ -54,7 +54,13 @@ const rounded = (notes: ReadonlyArray<{ readonly midi: number }>) => notes.map((
 describe("the notes, from the vocals alone", () => {
   it("finds a sung line's notes at their times, a note starting a frame after the voice", () => {
     const notes = segmentNotes(
-      sung([rest(0.48), { midi: 57, seconds: 0.64 }, { midi: 60, seconds: 0.4 }, rest(0.32), { midi: 64, seconds: 0.8 }])
+      sung([
+        rest(0.48),
+        { midi: 57, seconds: 0.64 },
+        { midi: 60, seconds: 0.4 },
+        rest(0.32),
+        { midi: 64, seconds: 0.8 }
+      ])
     )
     assert.deepStrictEqual(rounded(notes), [57, 60, 64])
     assert.closeTo(notes[0]?.startSeconds ?? 0, 0.48 + 0.016, 1e-6)
@@ -80,7 +86,9 @@ describe("the notes, from the vocals alone", () => {
     const notes = segmentNotes(sung([rest(0.3), { midi: scoop, seconds: 0.7 }, rest(0.3)]))
     assert.strictEqual(notes.length, 1)
     assert.closeTo(notes[0]?.midi ?? 0, 62, 0.1)
-    assert.closeTo(notes[0]?.startSeconds ?? 0, 0.3, 0.03)
+    // Its first frames, furthest from the note, may be left to the rest before it.
+    const start = notes[0]?.startSeconds ?? 0
+    assert.isTrue(start >= 0.3 && start <= 0.3 + 0.064, `starts at ${start}`)
   })
 
   it("cuts a slide between two notes once, inside the slide", () => {
@@ -102,7 +110,7 @@ describe("the notes, from the vocals alone", () => {
     assert.deepStrictEqual(rounded(notes), [61, 61, 61, 61])
     assert.deepStrictEqual(
       notes.map((note) => Math.round(note.startSeconds * 1000)),
-      [316, 544, 784, 944]
+      [320, 544, 784, 944]
     )
     // Each ends where the next starts.
     assert.strictEqual(notes[0]?.endSeconds, notes[1]?.startSeconds)
@@ -159,14 +167,27 @@ describe("the notes, from the vocals alone", () => {
     assert.strictEqual(held.length, 1)
     // Too unsure, or too quiet (what the separation left behind), is no note.
     assert.deepStrictEqual(segmentNotes(sung([rest(0.3), { midi: 60, seconds: 0.3, confidence: 0.15 }, rest(0.3)])), [])
-    const quiet = segmentNotes(sung([{ midi: 60, seconds: 1 }, { midi: 60, seconds: 1, rms: 0.005 }]))
+    const quiet = segmentNotes(
+      sung([
+        { midi: 60, seconds: 1 },
+        { midi: 60, seconds: 1, rms: 0.005 }
+      ])
+    )
     assert.strictEqual(quiet.length, 1)
     assert.closeTo(quiet[0]?.endSeconds ?? 0, 1, 0.02)
   })
 
   it("drops a blip too short to sing, and bridges a gap too short to be a rest", () => {
     const notes = segmentNotes(
-      sung([rest(0.3), { midi: 62, seconds: 0.4 }, rest(0.048), { midi: 62, seconds: 0.4 }, rest(0.3), { midi: 70, seconds: 0.048 }, rest(0.3)])
+      sung([
+        rest(0.3),
+        { midi: 62, seconds: 0.4 },
+        rest(0.048),
+        { midi: 62, seconds: 0.4 },
+        rest(0.3),
+        { midi: 70, seconds: 0.048 },
+        rest(0.3)
+      ])
     )
     assert.deepStrictEqual(rounded(notes), [62])
     assert.closeTo(notes[0]?.endSeconds ?? 0, 1.148, 0.02)
@@ -175,13 +196,26 @@ describe("the notes, from the vocals alone", () => {
   it("starts a note that goes up where its syllable starts, before the pitch arrives", () => {
     // The syllable starts on the old pitch (an onset), and the voice reaches the new one 112 ms later.
     const notes = segmentNotes(
-      sung([rest(0.3), { midi: 66, seconds: 0.5 }, { midi: 66, seconds: 0.112, onset: 0.7 }, { midi: 68, seconds: 0.5 }, rest(0.3)])
+      sung([
+        rest(0.3),
+        { midi: 66, seconds: 0.5 },
+        { midi: 66, seconds: 0.112, onset: 0.7 },
+        { midi: 68, seconds: 0.5 },
+        rest(0.3)
+      ])
     )
     assert.deepStrictEqual(rounded(notes), [66, 68])
     assert.closeTo(notes[1]?.startSeconds ?? 0, 0.8, 1e-6)
     // Going down, the onset is looked for after the change only: the pitch falls away before the next syllable.
     const down = segmentNotes(
-      sung([rest(0.3), { midi: 66, seconds: 0.5 }, { midi: 66, seconds: 0.112, onset: 0.7 }, { midi: 64, seconds: 0.096 }, { midi: 64, seconds: 0.5, onset: 0.7 }, rest(0.3)])
+      sung([
+        rest(0.3),
+        { midi: 66, seconds: 0.5 },
+        { midi: 66, seconds: 0.112, onset: 0.7 },
+        { midi: 64, seconds: 0.096 },
+        { midi: 64, seconds: 0.5, onset: 0.7 },
+        rest(0.3)
+      ])
     )
     assert.deepStrictEqual(rounded(down), [66, 64])
     assert.closeTo(down[1]?.startSeconds ?? 0, 0.3 + 0.5 + 0.112 + 0.096, 1e-6)
@@ -189,7 +223,13 @@ describe("the notes, from the vocals alone", () => {
 
   it("hears the notes on the song's own tuning", () => {
     // A recording 40 cents sharp: its semitones sit at .4, and 61.9 is nearer 62.4 than 61.4.
-    const track = sung([rest(0.3), { midi: 60.4, seconds: 0.5 }, { midi: 62.4, seconds: 0.5 }, { midi: 61.9, seconds: 0.5 }, rest(0.3)])
+    const track = sung([
+      rest(0.3),
+      { midi: 60.4, seconds: 0.5 },
+      { midi: 62.4, seconds: 0.5 },
+      { midi: 61.9, seconds: 0.5 },
+      rest(0.3)
+    ])
     const { voice, pitch } = evidenceOf(track)
     assert.closeTo(tuningOfFrames(pitch, voice), 0.4, 0.2)
     assert.strictEqual(heldOf(track).length, 2)

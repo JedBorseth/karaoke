@@ -13,11 +13,9 @@ import {
   chartFor,
   chartOf,
   fitNotesToWords,
-  fixOctaveSlips,
   fixStrays,
   lineNotes,
   linesOf,
-  mergeNotes,
   notesOf,
   syllablesOf,
   timeWords,
@@ -118,13 +116,6 @@ describe("the melody's notes", () => {
     assert.closeTo(notes[0]?.endSeconds ?? 0, 1, 0.02)
   })
 
-  it("moves a short octave slip back; a held leap stays", () => {
-    const slipped = fixOctaveSlips([note(0, 0.5, 60), note(0.5, 0.6, 74), note(0.6, 1, 62)])
-    assert.strictEqual(slipped[1]?.midi, 62)
-    const held = fixOctaveSlips([note(0, 0.5, 60), note(0.5, 1.5, 74), note(1.5, 2, 62)])
-    assert.strictEqual(held[1]?.midi, 74)
-  })
-
   it("moves a held octave error back into the melody, and drops a short stray", () => {
     const melody = [note(0, 0.5, 60), note(0.5, 1, 62), note(1, 1.5, 64), note(1.5, 2, 62)]
     const fixed = fixStrays([
@@ -143,13 +134,6 @@ describe("the melody's notes", () => {
     )
     // Too few notes around to judge by: left as they are.
     assert.deepStrictEqual(fixStrays([note(0, 1, 60), note(1, 1.1, 81)]), [note(0, 1, 60), note(1, 1.1, 81)])
-  })
-
-  it("joins close notes of one pitch, weighted by length", () => {
-    const merged = mergeNotes([note(0, 0.3, 60), note(0.32, 0.42, 60.3), note(0.8, 1, 60)])
-    assert.strictEqual(merged.length, 2)
-    assert.strictEqual(merged[0]?.endSeconds, 0.42)
-    assert.closeTo(merged[0]?.midi ?? 0, 60.075, 1e-3)
   })
 
   it("finds how far from concert pitch the notes sit", () => {
