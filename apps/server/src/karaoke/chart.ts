@@ -3,13 +3,13 @@
 import type { Chart, ChartLine, ChartNote, ChartWord, KeyShift, LyricLine, SongId } from "@karaoke/api"
 import { transposeSemitones } from "@karaoke/dsp"
 import { type AlignedLine, type AlignedLyrics, alignLyrics, wordsOf } from "./align.ts"
-import { X } from "./experiment.ts"
 import type { Letters } from "./letters.ts"
+import { endWhereFading } from "./noteEnds.ts"
 import { segmentNotes } from "./segment.ts"
 import { fitNotesToSyllables } from "./syllableFit.ts"
+import { notesOfSyllables, startingWhereSung, syllablesSung } from "./syllableNotes.ts"
 import { syllableCount } from "./syllables.ts"
 import { retimeNotes } from "./timing.ts"
-import { heldPitch, notesOfSyllables, notesOutside, startingWhereSung, syllablesSung } from "./syllableNotes.ts"
 import type { PitchTrack } from "./track.ts"
 
 /*
@@ -19,12 +19,14 @@ import type { PitchTrack } from "./track.ts"
  * - Notes: the vocals' pitch cut into held pitches all at once, and those
  *   cut where a new syllable starts on the same pitch (`segment.ts`), so
  *   vibrato and slides stay one note and "on-ly a kiss" on one pitch is
- *   four. Each note's pitch is the median of its frames. Then the words
- *   have their say (`fitNotesToWords`): a note sung across two words on
- *   one pitch is cut where the second starts, as a hand-made chart has a
- *   note a syllable, and a sung word left without a note gets one. See
- *   the `sync-review` skill for how this is held up against hand-made
- *   UltraStar charts.
+ *   four. Each note's pitch is the median of its frames. Then, where the
+ *   lyrics were lined up with the singing, the sung syllables have their
+ *   say (`syllableFit.ts`): each starts a note, what isn't a new note
+ *   inside one is joined, and what no syllable of the lead accounts for is
+ *   dropped, as a hand-made chart has a note a syllable and more only where
+ *   the voice moves to a new pitch. Last, each note ends where its sound
+ *   fades (`noteEnds.ts`). See the `sync-review` skill for how this is
+ *   held up against hand-made UltraStar charts.
  * - Words: where the alignment model heard them sung (`align.ts`), when
  *   the vocals were run through it, each held while its singing goes on.
  *   A line it couldn't find, or a song without it, is timed from LRCLIB
@@ -69,25 +71,9 @@ const MIN_SUNG_SYLLABLE_SECONDS = 0.12
 const UNHEARD_SYLLABLE_SECONDS = 0.35
 /** The last line runs at most this long. */
 const LAST_LINE_SECONDS = 12
-/** A word starting this near a note's start already has its note. */
-const WORD_NOTE_SECONDS = 0.1
-/** A note is cut for a word where the voice is quietest (the consonant), this near the word's start. */
-const CUT_SEARCH_SECONDS = 0.06
-/** Each part of a cut note is at least this long. */
-const MIN_CUT_SECONDS = 0.06
-/** A word's own note starts with it when the voice starts this soon after it. */
-const WORD_LEAD_SECONDS = 0.12
-/** A word needs this many voiced frames for a note of its own. */
-const MIN_WORD_FRAMES = 3
 /** The range of a song with no notes found: an octave either side of middle C. */
 const DEFAULT_LOW = 48
 const DEFAULT_HIGH = 72
-
-const median = (values: ReadonlyArray<number>): number => {
-  const sorted = [...values].sort((a, b) => a - b)
-  const middle = Math.floor(sorted.length / 2)
-  return sorted.length % 2 === 1 ? (sorted[middle] ?? 0) : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2
-}
 
 /** The value `share` of the way up `values`, each counted `weights` times. */
 const weightedQuantile = (values: ReadonlyArray<number>, weights: ReadonlyArray<number>, share: number): number => {
@@ -454,76 +440,36 @@ const sourcedLines = (
   return sourced
 }
 
-/**
- * The notes, fitted to the words sung over them (each word's start and
- * end, in order). For each word that doesn't start near a note's start:
- *
- * - a note it starts inside, on one pitch with the word before, is cut in
- *   two at the quietest frame near the word's start (the consonant between
- *   the syllables), so each word has its own note to sing, as on a
- *   hand-made chart;
- * - a word no note touches, but with voiced frames of its own (sung softer
- *   than the notes' gate, or too short for a note on its own), gets a note
- *   of them, at the pitch they hold.
- */
-export const fitNotesToWords = (
-  notes: ReadonlyArray<ChartNote>,
-  words: ReadonlyArray<{ readonly startSeconds: number; readonly endSeconds: number }>,
-  track: PitchTrack
-): Array<ChartNote> => {
-  const fitted = [...notes]
-  const rate = track.frameRate
-  const tuning = tuningOf(notes)
-  const frameAt = (seconds: number) => Math.max(0, Math.min(track.midi.length - 1, Math.round(seconds * rate)))
-  for (const word of words) {
-    const start = word.startSeconds
-    if (fitted.some((note) => Math.abs(note.startSeconds - start) <= WORD_NOTE_SECONDS)) continue
-    const inside = fitted.findIndex(
-      (note) => note.startSeconds + WORD_NOTE_SECONDS < start && start < note.endSeconds - WORD_NOTE_SECONDS
-    )
-    const note = fitted[inside]
-    if (note !== undefined) {
-      let cutFrame = frameAt(start)
-      for (let t = frameAt(start - CUT_SEARCH_SECONDS); t <= frameAt(start + CUT_SEARCH_SECONDS); t++) {
-        if ((track.rms[t] ?? Number.POSITIVE_INFINITY) < (track.rms[cutFrame] ?? Number.POSITIVE_INFINITY)) cutFrame = t
-      }
-      const cut = cutFrame / rate
-      if (cut - note.startSeconds < MIN_CUT_SECONDS || note.endSeconds - cut < MIN_CUT_SECONDS) continue
-      fitted.splice(inside, 1, { ...note, endSeconds: cut }, { ...note, startSeconds: cut })
-      continue
-    }
-    if (fitted.some((other) => other.endSeconds > start && other.startSeconds < word.endSeconds)) continue
-    const voiced: Array<number> = []
-    let first = -1
-    let last = -1
-    for (let t = frameAt(start); t < frameAt(word.endSeconds); t++) {
-      const midi = track.midi[t] ?? Number.NaN
-      if (Number.isNaN(midi)) continue
-      voiced.push(midi)
-      if (first < 0) first = t
-      last = t
-    }
-    if (voiced.length < MIN_WORD_FRAMES) continue
-    const from = first / rate - start <= WORD_LEAD_SECONDS ? start : first / rate
-    const added = { startSeconds: from, endSeconds: (last + 1) / rate, midi: heldPitch(voiced, tuning) }
-    const at = fitted.findIndex((other) => other.startSeconds > from)
-    fitted.splice(at === -1 ? fitted.length : at, 0, added)
-  }
-  return fitted
-}
-
 /** A song's chart in its own key, as it is kept: the API's `Chart` without the song and key. */
 export type SongChart = Omit<Chart, "videoId" | "keyShift">
+
+export interface ChartOptions {
+  /**
+   * Whether each note is then started where a person would start it
+   * (`timing.ts`: scoops joined, starts moved to the vowel's rise); default:
+   * no. It helped notes cut from the pitch track alone, but adds nothing to
+   * notes started at the syllables (-0.4 F1 against hand-made charts, eight
+   * songs), so it is here for a pitch track without lyrics to try.
+   */
+  readonly retime?: boolean
+}
 
 /**
  * The chart of a song in its own key: its notes, and its lines when it has
  * timed lyrics, lined up with the singing when the vocals' `letters` were
- * heard.
+ * heard. The notes, in three steps, each a seam another source can take:
+ *
+ * 1. the notes heard in the vocals alone (`notesOf`);
+ * 2. where the lyrics were lined up, those fitted to the sung syllables
+ *    (`syllableFit.ts`);
+ * 3. octave slips and strays put right (`fixOctaveSlips`, `fixStrays`), and
+ *    each note ended where its sound fades (`noteEnds.ts`).
  */
 export const chartOf = (
   track: PitchTrack,
   lyricLines: ReadonlyArray<LyricLine> | null,
-  letters: Letters | null = null
+  letters: Letters | null = null,
+  options: ChartOptions = {}
 ): SongChart => {
   const heard = notesOf(track)
   const durationSeconds = track.midi.length / track.frameRate
@@ -536,172 +482,28 @@ export const chartOf = (
           durationSeconds,
           heard.map((note) => note.startSeconds)
         )
-  // Where the alignment found the lines, a note a syllable; elsewhere the notes heard, fitted to the words.
   const sung = lyricLines === null || heardLetters === undefined ? [] : syllablesSung(lyricLines, heardLetters, track)
   const aligned = heardLetters === undefined ? undefined : startingWhereSung(heardLetters, sung)
   const timed = lyricLines === null ? [] : sourcedLines(lyricLines, heard, durationSeconds, aligned)
-  const { notes: ownRaw, claimed } = notesOfSyllables(track, sung, tuningOf(heard))
-  const own =
-    X.segPitch === true
-      ? ownRaw.map((note) => {
-          let best: ChartNote | undefined
-          let most = 0
-          for (const other of heard) {
-            const overlap = Math.min(note.endSeconds, other.endSeconds) - Math.max(note.startSeconds, other.startSeconds)
-            if (overlap > most) {
-              most = overlap
-              best = other
-            }
-          }
-          return best === undefined || most < (X.segPitchShare ?? 0) * (note.endSeconds - note.startSeconds)
-            ? note
-            : { ...note, midi: best.midi }
-        })
-      : X.segParts === true
-        ? ownRaw.flatMap((note) => {
-            const under = heard.filter(
-              (other) => other.endSeconds > note.startSeconds && other.startSeconds < note.endSeconds
-            )
-            if (under.length === 0) return [note]
-            const minPart = X.minPart ?? 0.1
-            const pieces: Array<ChartNote> = []
-            let from = note.startSeconds
-            let midi = under[0]?.midi ?? note.midi
-            for (let k = 1; k < under.length; k++) {
-              const other = under[k]
-              if (other === undefined) continue
-              const cut = other.startSeconds
-              if (
-                Math.abs(other.midi - midi) >= (X.partSemis ?? 0.7) &&
-                cut - from >= minPart &&
-                note.endSeconds - cut >= minPart
-              ) {
-                pieces.push({ startSeconds: from, endSeconds: cut, midi })
-                from = cut
-                midi = other.midi
-              } else if (cut - from < minPart && pieces.length === 0 && X.scoopToNext !== false) {
-                midi = other.midi
-              }
-            }
-            pieces.push({ startSeconds: from, endSeconds: note.endSeconds, midi })
-            return pieces
-          })
-        : ownRaw
-  const elsewhere = fitNotesToWords(
-    notesOutside(heard, claimed),
-    timed.flatMap(({ line, found }) => (found ? [] : line.words)),
-    track
+  const { notes: own, claimed } = notesOfSyllables(track, sung, tuningOf(heard), { unpitched: false })
+  const fitted = fitNotesToSyllables(
+    track,
+    heard,
+    sung,
+    own,
+    claimed,
+    timed.map(({ line, found }) => ({ startSeconds: line.startSeconds, endSeconds: line.endSeconds, found }))
   )
-  if (X.keepHeard !== undefined) X.keepHeard.notes = heard
-  X.lineSpans = timed.map(({ line, found }) => [line.startSeconds, line.endSeconds, found])
-  const clipped = (notes: ReadonlyArray<ChartNote>): Array<ChartNote> => {
-    if (X.runs === true) {
-      // The segmentation's voice, as runs of notes with gaps shorter than `gap` joined.
-      const gap = X.gap ?? 0.05
-      const runs: Array<{ start: number; end: number }> = []
-      for (const other of heard) {
-        const last = runs.at(-1)
-        if (last !== undefined && other.startSeconds - last.end < gap) last.end = Math.max(last.end, other.endSeconds)
-        else runs.push({ start: other.startSeconds, end: other.endSeconds })
-      }
-      return notes.flatMap((note) => {
-        const inside = runs.filter((run) => run.end > note.startSeconds && run.start < note.endSeconds)
-        if (inside.length === 0) return X.dropUnheard === true ? [] : [note]
-        const firstRun = inside[0]
-        if (firstRun === undefined) return [note]
-        const kept: Array<ChartNote> = [
-          {
-            ...note,
-            startSeconds: X.clipStart === true ? Math.max(note.startSeconds, firstRun.start) : note.startSeconds,
-            endSeconds: Math.max(Math.min(note.endSeconds, firstRun.end), note.startSeconds + (X.minLen ?? 0.08))
-          }
-        ]
-        for (const run of inside.slice(1)) {
-          const from = run.start
-          const to = Math.min(note.endSeconds, run.end)
-          if (X.restNotes === true && to - from >= (X.restMin ?? 0.15)) kept.push({ ...note, startSeconds: from, endSeconds: to })
-          else if (X.extendTo === true) {
-            const lastKept = kept.at(-1)
-            if (lastKept !== undefined) kept[kept.length - 1] = { ...lastKept, endSeconds: to }
-          }
-        }
-        return kept
-      })
-    }
-    if (X.clipEnd !== true && X.clipStart !== true) return [...notes]
-    return notes.flatMap((note) => {
-      const under = heard.filter((other) => other.endSeconds > note.startSeconds && other.startSeconds < note.endSeconds)
-      if (under.length === 0) return X.dropUnheard === true ? [] : [note]
-      const first = Math.max(note.startSeconds, under[0]?.startSeconds ?? note.startSeconds)
-      const last = Math.min(note.endSeconds, under.at(-1)?.endSeconds ?? note.endSeconds)
-      const startSeconds = X.clipStart === true ? first : note.startSeconds
-      const endSeconds = X.clipEnd === true ? Math.max(last, startSeconds + (X.minLen ?? 0.08)) : note.endSeconds
-      return [{ ...note, startSeconds, endSeconds: Math.min(endSeconds, note.endSeconds) }]
-    })
-  }
-  if (X.tag === true) {
-    for (const note of own) (note as { src?: string }).src = "syl"
-    for (const note of elsewhere) (note as { src?: string }).src ??= "seg"
-  }
-  const combined =
-    X.fromSeg === true
-      ? fitNotesToSyllables(
-          track,
-          ((fitted: Array<ChartNote>) =>
-            X.retimeFirst === undefined
-              ? fitted
-              : retimeNotes(fitted, track, {
-                  words: timed
-                    .flatMap(({ line }) => line.words)
-                    .map((word) => ({ startSeconds: word.startSeconds, syllables: syllableCount(word.text) })),
-                  joinScoops: X.retimeFirst !== "vowels"
-                }))(
-            X.noWordFit === true
-              ? heard
-              : fitNotesToWords(
-                  heard,
-                  timed.flatMap(({ line, found }) => (found ? [] : line.words)),
-                  track
-                )
-          ),
-          sung,
-          own,
-          claimed
-        )
-      : [...clipped(own), ...elsewhere].sort((a, b) => a.startSeconds - b.startSeconds)
-  // The tracker's octave errors are put right among the syllables' notes too; none is dropped: its syllable is sung.
-  const retimeWords = timed
-    .flatMap(({ line }) => line.words)
-    .map((word) => ({ startSeconds: word.startSeconds, syllables: syllableCount(word.text) }))
   const retimed =
-    X.retime === undefined
-      ? combined
-      : retimeNotes(combined, track, { words: retimeWords, joinScoops: X.retime !== "vowels" })
-  let notes = fixStrays(fixOctaveSlips(retimed), false)
-  if (X.endTrim !== undefined || X.fadeShare !== undefined) {
-    notes = notes.map((note, i) => {
-      const next = notes[i + 1]
-      const beforeRest = next === undefined || next.startSeconds - note.endSeconds > 0.05
-      if (!beforeRest && X.trimAll !== true) return note
-      let end = note.endSeconds
-      if (X.fadeShare !== undefined) {
-        const rate = track.frameRate
-        const from = Math.round(note.startSeconds * rate)
-        const to = Math.round(note.endSeconds * rate)
-        let peak = 0
-        for (let t = from; t < to; t++) peak = Math.max(peak, track.rms[t] ?? 0)
-        let last = to - 1
-        while (last > from && (track.rms[last] ?? 0) < X.fadeShare * peak) last--
-        end = Math.min(end, (last + 1) / rate)
-      }
-      if (X.endTrim !== undefined) end = Math.min(end, note.endSeconds - X.endTrim)
-      return { ...note, endSeconds: Math.max(end, note.startSeconds + Math.min(0.08, note.endSeconds - note.startSeconds)) }
-    })
-  }
-  if (X.round === true) {
-    const t = tuningOf(notes)
-    notes = notes.map((note) => ({ ...note, midi: Math.round(note.midi - t) + t }))
-  }
+    options.retime === true
+      ? retimeNotes(fitted, track, {
+          words: timed
+            .flatMap(({ line }) => line.words)
+            .map((word) => ({ startSeconds: word.startSeconds, syllables: syllableCount(word.text) }))
+        })
+      : fitted
+  // The tracker's octave errors are put right among the syllables' notes too; none is dropped: its syllable is sung.
+  const notes = endWhereFading(fixStrays(fixOctaveSlips(retimed), false), track)
   const lengths = notes.map((note) => note.endSeconds - note.startSeconds)
   const pitches = notes.map((note) => note.midi)
   return {
@@ -709,7 +511,7 @@ export const chartOf = (
     low: notes.length > 0 ? weightedQuantile(pitches, lengths, 0.03) : DEFAULT_LOW,
     high: notes.length > 0 ? weightedQuantile(pitches, lengths, 0.97) : DEFAULT_HIGH,
     notes,
-    // Each line's notes again, as the words added and cut some.
+    // Each line's notes again, as the syllables added, cut and dropped some.
     lines: timed.map(({ line }) => ({ ...line, ...lineNotes(notes, line.startSeconds, line.endSeconds) }))
   }
 }

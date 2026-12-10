@@ -197,10 +197,10 @@ describe("the chart's notes, retimed", () => {
     [Number.NaN, 0.5, 0]
   ])
 
-  it("joins the scoop by default, and leaves the notes as found when asked", () => {
+  it("joins the scoop when asked, and leaves the notes as found by default", () => {
     const lines = [lyric(0.5, "stay"), lyric(1.62, "now")]
-    const found = chartOf(track, lines, null, { retime: false })
-    const retimed = chartOf(track, lines)
+    const found = chartOf(track, lines)
+    const retimed = chartOf(track, lines, null, { retime: true })
     assert.deepStrictEqual(
       found.notes.map((heard) => Math.round(heard.midi)),
       [58, 60, 62]

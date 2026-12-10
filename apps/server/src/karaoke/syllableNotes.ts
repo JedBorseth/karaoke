@@ -17,9 +17,9 @@ import type { PitchTrack } from "./track.ts"
  * drift against our copy of the song is taken out); the nearest note cut
  * from the pitch track alone (`notesOf` in `chart.ts`) for 62%.
  *
- * Where no line was found (no lyrics, a line the model wasn't sure of,
- * backing vocals in parentheses, singing between the lines) the notes cut
- * from the pitch track stay: `notesOutside`.
+ * `syllableFit.ts` fits the notes heard in the vocals to these syllables;
+ * where no line was found (no lyrics, a line the model wasn't sure of) the
+ * notes heard stay as they are.
  */
 
 /** A syllable's note ends where the voice rests this long. */
@@ -30,8 +30,6 @@ const MIN_FRAMES = 2
 const MIN_NOTE_SECONDS = 0.08
 /** A syllable with no voice this long after it starts has none of its own. */
 const VOICE_WITHIN_SECONDS = 0.3
-/** A note cut from the pitch track is kept outside the syllables' notes when this much of it is left. */
-const MIN_OUTSIDE_SECONDS = 0.15
 
 /** Semitones from the pitch a syllable holds that count as a second one. */
 const PART_SEMITONES = 1
@@ -395,13 +393,16 @@ export const partsOf = (track: PitchTrack, from: number, to: number, tuning: num
  * more than one note where it settles on more than one pitch (`partsOf`).
  * A syllable with no pitch to be heard (whispered, spoken) gets a short
  * note at the pitch of the note nearest it: it is sung, and a hand-made
- * chart has a note there. Words in parentheses get none here: they are
- * sung behind the lead or between its lines.
+ * chart has a note there; with `{ unpitched: false }` it gets none (where
+ * the notes heard in the vocals are the rest of the chart, `syllableFit.ts`,
+ * a guessed pitch costs more than it gains). Words in parentheses get none
+ * here: they are sung behind the lead or between its lines.
  */
 export const notesOfSyllables = (
   track: PitchTrack,
   syllables: ReadonlyArray<SungSyllable>,
-  tuning: number
+  tuning: number,
+  options: { readonly unpitched?: boolean } = {}
 ): { readonly notes: Array<ChartNote>; readonly claimed: Array<readonly [number, number]> } => {
   const sung = syllables.filter((syllable) => !syllable.backing)
   const rate = track.frameRate
@@ -433,7 +434,7 @@ export const notesOfSyllables = (
       }
     } else {
       end = Math.min(next, start + UNPITCHED_SECONDS)
-      if (end - start >= MIN_NOTE_SECONDS) {
+      if (end - start >= MIN_NOTE_SECONDS && options.unpitched !== false) {
         unpitched.push(notes.length)
         notes.push({ startSeconds: start, endSeconds: end, midi: Number.NaN })
       }
@@ -462,31 +463,6 @@ export const notesOfSyllables = (
       }
     }
     notes[index] = { ...note, midi: nearest?.midi ?? Number.NaN }
-    ;(notes[index] as { unpitched?: boolean }).unpitched = true
   }
   return { notes: notes.filter((note) => !Number.isNaN(note.midi)), claimed }
-}
-
-/**
- * What is left of `heard` (the notes cut from the pitch track) outside
- * `claimed` spans of time (each `[start, end]`, in order), where the
- * syllables have their own notes: the parts of each note that no span
- * covers, when long enough to be a note.
- */
-export const notesOutside = (
-  heard: ReadonlyArray<ChartNote>,
-  claimed: ReadonlyArray<readonly [number, number]>
-): Array<ChartNote> => {
-  const left: Array<ChartNote> = []
-  for (const note of heard) {
-    let from = note.startSeconds
-    for (const [start, end] of claimed) {
-      if (end <= from) continue
-      if (start >= note.endSeconds) break
-      if (start - from >= MIN_OUTSIDE_SECONDS) left.push({ ...note, startSeconds: from, endSeconds: start })
-      from = Math.max(from, end)
-    }
-    if (note.endSeconds - from >= MIN_OUTSIDE_SECONDS) left.push({ ...note, startSeconds: from })
-  }
-  return left
 }

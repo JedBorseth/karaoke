@@ -6,7 +6,6 @@ import { BLANK, LABELS, type Letters } from "../src/karaoke/letters.ts"
 import {
   inParentheses,
   notesOfSyllables,
-  notesOutside,
   partsOf,
   type SungSyllable,
   startingWhereSung,
@@ -293,25 +292,6 @@ describe("the syllables' notes", () => {
       [2, 2.3]
     ])
   })
-
-  it("keeps the notes heard outside the syllables' time, when enough of one is left", () => {
-    const note = (startSeconds: number, endSeconds: number, midi: number): ChartNote => ({
-      startSeconds,
-      endSeconds,
-      midi
-    })
-    assert.deepStrictEqual(
-      notesOutside(
-        [note(0, 1, 60), note(1.1, 1.5, 62), note(2, 2.4, 64), note(3, 3.5, 65)],
-        [
-          [0.3, 0.6],
-          [1.2, 2.3]
-        ]
-      ),
-      // Before and after the first span; the 0.1 s either side of the second is too little.
-      [note(0, 0.3, 60), note(0.6, 1, 60), note(3, 3.5, 65)]
-    )
-  })
 })
 
 describe("the chart of a song whose lyrics were lined up", () => {
@@ -363,14 +343,14 @@ describe("the chart of a song whose lyrics were lined up", () => {
       ]
     )
     assert.deepStrictEqual([chart.lines[0]?.firstNote, chart.lines[0]?.noteCount], [0, 3])
-    // Without the letters the notes are the pitch track's: one for "hello".
+    // Without the letters the notes are the pitch track's: one for "hello" (started a frame late after the rest, `segment.ts`).
     assert.deepStrictEqual(
       rounded(chartOf(track, null).notes).map(([start]) => start),
-      [1, 1.8]
+      [1.016, 1.8]
     )
   })
 
-  it("keeps the notes heard where no line was found", () => {
+  it("drops singing outside the lines found, and keeps the notes heard where no line was found", () => {
     // Singing before the line the lyrics have: an ad-lib.
     const track = trackOf([
       [Number.NaN, 0.5],
@@ -383,10 +363,12 @@ describe("the chart of a song whose lyrics were lined up", () => {
       [2, "g"],
       [2.04, "o"]
     ])
-    const chart = chartOf(track, [lyric(2, "go")], letters)
-    assert.deepStrictEqual(rounded(chart.notes), [
-      [0.5, 1.1, 67],
-      [2, 2.5, 60]
+    // The line was found: what is sung before it isn't the lead's.
+    assert.deepStrictEqual(rounded(chartOf(track, [lyric(2, "go")], letters).notes), [[2, 2.5, 60]])
+    // Not lined up (no letters): the notes heard stay.
+    assert.deepStrictEqual(rounded(chartOf(track, [lyric(2, "go")], null).notes), [
+      [0.516, 1.1, 67],
+      [2.016, 2.5, 60]
     ])
   })
 })

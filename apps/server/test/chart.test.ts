@@ -12,7 +12,7 @@ import { makeKaraokeCache } from "../src/karaoke/cache.ts"
 import {
   chartFor,
   chartOf,
-  fitNotesToWords,
+  fixOctaveSlips,
   fixStrays,
   lineNotes,
   linesOf,
@@ -116,6 +116,13 @@ describe("the melody's notes", () => {
     assert.closeTo(notes[0]?.endSeconds ?? 0, 1, 0.02)
   })
 
+  it("moves a short octave slip back; a held leap stays", () => {
+    const slipped = fixOctaveSlips([note(0, 0.5, 60), note(0.5, 0.6, 74), note(0.6, 1, 62)])
+    assert.strictEqual(slipped[1]?.midi, 62)
+    const held = fixOctaveSlips([note(0, 0.5, 60), note(0.5, 1.5, 74), note(1.5, 2, 62)])
+    assert.strictEqual(held[1]?.midi, 74)
+  })
+
   it("moves a held octave error back into the melody, and drops a short stray", () => {
     const melody = [note(0, 0.5, 60), note(0.5, 1, 62), note(1, 1.5, 64), note(1.5, 2, 62)]
     const fixed = fixStrays([
@@ -140,72 +147,6 @@ describe("the melody's notes", () => {
     assert.closeTo(tuningOf([note(0, 1, 60.2), note(1, 2, 64.2)]), 0.2, 1e-5)
     assert.closeTo(tuningOf([note(0, 1, 59.6), note(1, 2, 61.6)]), -0.4, 1e-5)
     assert.strictEqual(tuningOf([]), 0)
-  })
-})
-
-describe("fitting the notes to the words", () => {
-  /** A track at 100 frames a second: each `[midi, seconds, rms]` a stretch, NaN unvoiced. */
-  const trackOf = (parts: ReadonlyArray<readonly [number, number, number]>): PitchTrack => {
-    const midi: Array<number> = []
-    const rms: Array<number> = []
-    for (const [pitch, seconds, level] of parts) {
-      for (let t = 0; t < Math.round(seconds * 100); t++) {
-        midi.push(pitch)
-        rms.push(level)
-      }
-    }
-    return { frameRate: 100, midi: Float32Array.from(midi), rms: Float32Array.from(rms) }
-  }
-  const word = (startSeconds: number, endSeconds: number) => ({ startSeconds, endSeconds })
-
-  it("cuts a note sung across two words where the second's consonant is quietest", () => {
-    // "la la" on one pitch: one note, the voice dipping at 1.02 s.
-    const track = trackOf([
-      [Number.NaN, 0.5, 0],
-      [60, 0.52, 0.2],
-      [60, 0.01, 0.05],
-      [60, 0.47, 0.2]
-    ])
-    const fitted = fitNotesToWords([note(0.5, 1.5, 60)], [word(0.5, 1), word(1, 1.5)], track)
-    assert.strictEqual(fitted.length, 2)
-    assert.closeTo(fitted[0]?.endSeconds ?? 0, 1.02, 1e-9)
-    assert.closeTo(fitted[1]?.startSeconds ?? 0, 1.02, 1e-9)
-    assert.deepStrictEqual(
-      fitted.map((found) => found.midi),
-      [60, 60]
-    )
-  })
-
-  it("leaves a note alone when a word starts near its start, or too near its end to cut", () => {
-    const track = trackOf([
-      [Number.NaN, 0.5, 0],
-      [60, 1, 0.2]
-    ])
-    const notes = [note(0.5, 1.5, 60)]
-    assert.deepStrictEqual(fitNotesToWords(notes, [word(0.55, 1.45)], track), notes)
-    assert.deepStrictEqual(fitNotesToWords(notes, [word(0.5, 1.45), word(1.45, 1.6)], track), notes)
-  })
-
-  it("gives a sung word without a note one, at the pitch it holds past its scoop", () => {
-    // A word the notes missed: a scoop up from 57, then 62 held.
-    const track = trackOf([
-      [Number.NaN, 1.04, 0],
-      [57, 0.04, 0.02],
-      [62, 0.3, 0.02],
-      [Number.NaN, 0.5, 0]
-    ])
-    const fitted = fitNotesToWords([note(0, 0.8, 60)], [word(0, 0.8), word(1, 1.6)], track)
-    assert.strictEqual(fitted.length, 2)
-    const added = fitted[1]
-    // It starts with the word: the voice came in a moment after.
-    assert.closeTo(added?.startSeconds ?? 0, 1, 1e-9)
-    assert.closeTo(added?.endSeconds ?? 0, 1.38, 1e-9)
-    assert.closeTo(added?.midi ?? 0, 62, 1e-9)
-  })
-
-  it("gives no note to a word with no voice under it", () => {
-    const track = trackOf([[Number.NaN, 2, 0]])
-    assert.deepStrictEqual(fitNotesToWords([], [word(0.5, 1)], track), [])
   })
 })
 
