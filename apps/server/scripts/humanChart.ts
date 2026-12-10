@@ -231,9 +231,13 @@ const EDGE_SECONDS = 1e-6
 /** Two segments whose shifts differ by more than this are either side of an edit. */
 const EDIT_SECONDS = 0.5
 
-/** The segment a time of the chart's falls in, if any. */
+/**
+ * The segment a time of the chart's falls in, if any. A segment runs from its
+ * first note's start to its last note's end, and a note belongs to it by its
+ * start: one starting just as the last ends is past it.
+ */
 const segmentAt = (fit: Fit, seconds: number): FitSegment | undefined =>
-  fit.segments.find((segment) => seconds >= segment.from - EDGE_SECONDS && seconds <= segment.to + EDGE_SECONDS)
+  fit.segments.find((segment) => seconds >= segment.from - EDGE_SECONDS && seconds < segment.to - EDGE_SECONDS)
 
 /**
  * The seconds to add to a time of the chart's that may lie outside every
@@ -630,8 +634,9 @@ export const fitHuman = (human: Human, track: Vocals): Fit => {
       const leftPlain = plain(leftNotes, left, right)
       const rightPlain = plain(rightNotes, right, left)
       if (leftPlain && rightPlain) continue
-      // The side that doesn't need its own shift goes; if neither does, the smaller.
-      const leftGoes = leftPlain === rightPlain ? left.notes.length < right.notes.length : !leftPlain
+      // One shift for both, then: the side's that more of their notes agree at.
+      const leftGoes =
+        agreementAt(both, right, sums, frames, key).frames > agreementAt(both, left, sums, frames, key).frames
       absorb(leftGoes ? index : index + 1, leftGoes ? index + 1 : index)
       undone = true
     }
