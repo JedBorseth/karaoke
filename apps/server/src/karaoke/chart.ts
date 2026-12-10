@@ -4,22 +4,22 @@ import type { Chart, ChartLine, ChartNote, ChartWord, KeyShift, LyricLine, SongI
 import { transposeSemitones } from "@karaoke/dsp"
 import { type AlignedLine, type AlignedLyrics, alignLyrics, wordsOf } from "./align.ts"
 import type { Letters } from "./letters.ts"
+import { segmentNotes } from "./segment.ts"
 import type { PitchTrack } from "./track.ts"
 
 /*
  * A song's karaoke chart, from its vocals' pitch track (`track.ts`) and its
  * timed lyrics:
  *
- * - Notes: the voiced frames (pitched, and loud enough to be the singer
- *   rather than what the separation left behind), smoothed, and cut where
- *   the voice stops or holds a new pitch for a few frames, so vibrato and
- *   slides stay one note. Each note's pitch is the median of its frames.
- *   Then the words have their say (`fitNotesToWords`): a note sung across
- *   two words on one pitch is cut where the second starts, as a hand-made
- *   chart has a note a syllable, and a sung word left without a note gets
- *   one. Against hand-made UltraStar charts this finds more of their notes
- *   at the right time and pitch (onset F1 62% to 73% on Mr. Brightside)
- *   without losing pitch accuracy; see the `sync-review` skill.
+ * - Notes: the vocals' pitch cut into held pitches all at once, and those
+ *   cut where a new syllable starts on the same pitch (`segment.ts`), so
+ *   vibrato and slides stay one note and "on-ly a kiss" on one pitch is
+ *   four. Each note's pitch is the median of its frames. Then the words
+ *   have their say (`fitNotesToWords`): a note sung across two words on
+ *   one pitch is cut where the second starts, as a hand-made chart has a
+ *   note a syllable, and a sung word left without a note gets one. See
+ *   the `sync-review` skill for how this is held up against hand-made
+ *   UltraStar charts.
  * - Words: where the alignment model heard them sung (`align.ts`), when
  *   the vocals were run through it, each held while its singing goes on.
  *   A line it couldn't find, or a song without it, is timed from LRCLIB
@@ -36,19 +36,6 @@ import type { PitchTrack } from "./track.ts"
 
 /** Frames quieter than this share of the vocals' loud frames are silence. */
 const GATE_SHARE = 0.08
-/** A voice silent this long ends its note. */
-const GAP_SECONDS = 0.06
-/** A new pitch held this long starts a new note. */
-const CHANGE_SECONDS = 0.04
-/** Semitones from a note's pitch that count as a new one. */
-const CHANGE_SEMITONES = 0.8
-/** Notes shorter than this are dropped: a breath, a consonant. */
-const MIN_NOTE_SECONDS = 0.08
-/** Two notes this close in pitch and time are one. */
-const MERGE_SEMITONES = 0.5
-const MERGE_GAP_SECONDS = 0.07
-/** A note this short, an octave off both its neighbors, is the tracker's slip. */
-const OCTAVE_SLIP_SECONDS = 0.25
 /** The melody around a note: the notes this many seconds either side of it. */
 const AROUND_SECONDS = 4
 /** Fewer notes around than this, and a note has no melody to be judged by. */
@@ -117,126 +104,11 @@ export const voicedFrames = (track: PitchTrack): Uint8Array => {
   return Uint8Array.from(track.midi, (midi, t) => (!Number.isNaN(midi) && (track.rms[t] ?? 0) >= gate ? 1 : 0))
 }
 
-interface RawNote {
-  readonly start: number
-  end: number
-  readonly values: Array<number>
-}
-
-/** The song's notes, from its pitch track. */
-export const notesOf = (track: PitchTrack): Array<ChartNote> => {
-  const rate = track.frameRate
-  const voiced = voicedFrames(track)
-  const frames = track.midi.length
-  // Each voiced frame's pitch, the median of the voiced frames around it.
-  const smooth = new Float32Array(frames).fill(Number.NaN)
-  for (let t = 0; t < frames; t++) {
-    if (voiced[t] !== 1) continue
-    const around: Array<number> = []
-    for (let k = Math.max(0, t - 2); k <= Math.min(frames - 1, t + 2); k++) {
-      if (voiced[k] === 1) around.push(track.midi[k] ?? 0)
-    }
-    smooth[t] = median(around)
-  }
-
-  const gapFrames = Math.round(GAP_SECONDS * rate)
-  const changeFrames = Math.max(1, Math.round(CHANGE_SECONDS * rate))
-  const raw: Array<RawNote> = []
-  let current: RawNote | null = null
-  let pending: Array<{ readonly t: number; readonly midi: number }> = []
-  let silent = 0
-  for (let t = 0; t < frames; t++) {
-    const midi = smooth[t] ?? Number.NaN
-    if (Number.isNaN(midi)) {
-      silent++
-      if (silent > gapFrames) {
-        if (current !== null) raw.push(current)
-        current = null
-        pending = []
-      }
-      continue
-    }
-    silent = 0
-    if (current === null) {
-      current = { start: t, end: t + 1, values: [midi] }
-      continue
-    }
-    const held = median(current.values.slice(-15))
-    if (Math.abs(midi - held) > CHANGE_SEMITONES) {
-      // A new pitch: a new note once it holds, else a wobble of this one.
-      pending.push({ t, midi })
-      if (pending.length >= changeFrames) {
-        raw.push(current)
-        current = { start: pending[0]?.t ?? t, end: t + 1, values: pending.map((frame) => frame.midi) }
-        pending = []
-      }
-      continue
-    }
-    for (const frame of pending) current.values.push(frame.midi)
-    pending = []
-    current.values.push(midi)
-    current.end = t + 1
-  }
-  if (current !== null) raw.push(current)
-
-  const kept: Array<ChartNote> = []
-  for (const note of raw) {
-    const startSeconds = note.start / rate
-    const endSeconds = note.end / rate
-    if (endSeconds - startSeconds < MIN_NOTE_SECONDS) continue
-    kept.push({ startSeconds, endSeconds, midi: median(note.values) })
-  }
-  return mergeNotes(fixStrays(fixOctaveSlips(kept)))
-}
-
-/** Joins notes that follow each other closely at about the same pitch. */
-export const mergeNotes = (notes: ReadonlyArray<ChartNote>): Array<ChartNote> => {
-  const merged: Array<ChartNote> = []
-  for (const note of notes) {
-    const last = merged.at(-1)
-    if (
-      last !== undefined &&
-      Math.abs(last.midi - note.midi) < MERGE_SEMITONES &&
-      note.startSeconds - last.endSeconds < MERGE_GAP_SECONDS
-    ) {
-      const lastLength = last.endSeconds - last.startSeconds
-      const length = note.endSeconds - note.startSeconds
-      merged[merged.length - 1] = {
-        startSeconds: last.startSeconds,
-        endSeconds: note.endSeconds,
-        midi: (last.midi * lastLength + note.midi * length) / (lastLength + length)
-      }
-      continue
-    }
-    merged.push(note)
-  }
-  return merged
-}
-
 /**
- * Moves a short note that leaps about an octave from both its neighbors
- * back by that octave: YIN now and then locks onto twice or half the period
- * for a moment, and nobody sings an octave up for a tenth of a second.
+ * The song's notes, from its pitch track: cut from the vocals alone
+ * (`segment.ts`), then each judged against the melody around it.
  */
-export const fixOctaveSlips = (notes: ReadonlyArray<ChartNote>): Array<ChartNote> =>
-  notes.map((note, i) => {
-    const before = notes[i - 1]
-    const after = notes[i + 1]
-    if (before === undefined || after === undefined || note.endSeconds - note.startSeconds > OCTAVE_SLIP_SECONDS) {
-      return note
-    }
-    for (const octave of [12, -12]) {
-      const moved = note.midi - octave
-      if (
-        Math.abs(note.midi - before.midi) > 9 &&
-        Math.abs(note.midi - after.midi) > 9 &&
-        Math.min(Math.abs(moved - before.midi), Math.abs(moved - after.midi)) <= 4
-      ) {
-        return { ...note, midi: moved }
-      }
-    }
-    return note
-  })
+export const notesOf = (track: PitchTrack): Array<ChartNote> => fixStrays(segmentNotes(track))
 
 /**
  * Judges each note against the melody around it: the length-weighted median

@@ -8,6 +8,10 @@
  *
  *   node apps/server/scripts/chart-vs-human.ts <dataDir> <evalDir> [videoId…] [flags]
  *
+ * `--no-lyrics` charts each song as one whose lyrics weren't found: the
+ * notes from the vocals alone (`notesOf`), which is how to judge them
+ * apart from what the words do to them. Its words columns are empty.
+ *
  * `<evalDir>/<videoId>/` holds `lyrics.json` (what `GET /lyrics/:videoId`
  * answers) and one or more `ultrastar*.txt`. Never commit those: they hold
  * the song's lyrics.
@@ -89,7 +93,7 @@ const plain = args.filter(
 const [dataDir, evalDir, ...only] = plain
 if (dataDir === undefined || evalDir === undefined || (range !== null && only.length !== 1)) {
   console.error(
-    "usage: node apps/server/scripts/chart-vs-human.ts <dataDir> <evalDir> [videoId…] [--why] [--fit] [--refit] [--kept] [--between] [--range <from> <to>]"
+    "usage: node apps/server/scripts/chart-vs-human.ts <dataDir> <evalDir> [videoId…] [--why] [--no-lyrics] [--fit] [--refit] [--kept] [--between] [--range <from> <to>]"
   )
   process.exit(2)
 }
@@ -121,7 +125,9 @@ for (const id of ids) {
   const lyrics = readJson(path.join(evalDir, id, "lyrics.json")) as { readonly lines: ReadonlyArray<LyricLine> }
   const chart: SongChart = flags.has("--kept")
     ? (readJson(path.join(songDir, "chart.json")) as { readonly chart: SongChart }).chart
-    : chartOf(track, lyrics.lines, letters)
+    : flags.has("--no-lyrics")
+      ? chartOf(track, null)
+      : chartOf(track, lyrics.lines, letters)
   const frames = framesOf(track)
   const fitted: Array<{ readonly file: string; readonly human: Human; readonly fit: Fit }> = []
   for (const file of charts) {

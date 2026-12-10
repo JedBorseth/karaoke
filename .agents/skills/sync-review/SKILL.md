@@ -64,6 +64,7 @@ Against hand-made charts, notes and words:
 
 ```sh
 node apps/server/scripts/chart-vs-human.ts $DATA $WORK/eval            # the table
+node apps/server/scripts/chart-vs-human.ts --no-lyrics $DATA $WORK/eval # the notes from the vocals alone (segment.ts), before the words have their say
 ```
 
 | Column           | Means                                                                       | Good                                 |
