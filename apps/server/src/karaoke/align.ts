@@ -59,6 +59,8 @@ export interface AlignedWord {
   readonly endSeconds: number
   /** How sure the model is of its letters, 0 to 1. */
   readonly confidence: number
+  /** When each of its letters (`tokensOf`, in order) is first heard. */
+  readonly letterSeconds: ReadonlyArray<number>
 }
 
 export interface AlignedLine {
@@ -128,6 +130,12 @@ export const tokensOf = (word: string): Array<number> =>
   Array.from(spokenOf(word).toUpperCase(), (char) => (char === " " ? WORD_GAP : labelIndex.get(char))).filter(
     (index): index is number => index !== undefined && index !== BLANK
   )
+
+/** The letters `tokensOf` spells a word with, one character a token, lower case ("12:30": "twelve thirty"). */
+export const lettersHeardOf = (word: string): string =>
+  tokensOf(word)
+    .map((token) => (LABELS[token] === "|" ? " " : (LABELS[token] ?? "")).toLowerCase())
+    .join("")
 
 /** The words of a line of text. */
 export const wordsOf = (text: string): Array<string> => text.split(/\s+/u).filter((word) => word !== "")
@@ -237,6 +245,7 @@ export const alignWords = (
     let stop = -1
     let total = 0
     let count = 0
+    const letterSeconds: Array<number> = []
     tokenWords.forEach((owner, k) => {
       if (owner !== w) return
       const from = first[k] ?? -1
@@ -246,12 +255,14 @@ export const alignWords = (
       stop = to
       total += sure[k] ?? 0
       count += to - from + 1
+      letterSeconds.push((f0 + from) / letters.frameRate)
     })
     if (start === -1) return undefined
     return {
       startSeconds: (f0 + start) / letters.frameRate,
       endSeconds: (f0 + stop + 1) / letters.frameRate,
-      confidence: total / count
+      confidence: total / count,
+      letterSeconds
     }
   })
   const found = timed.filter((word): word is AlignedWord => word !== undefined)
@@ -544,6 +555,7 @@ export const alignSong = (
       let stop = -1
       let total = 0
       let frameCount = 0
+      const letterSeconds: Array<number> = []
       line.owners.forEach((owner, k) => {
         const state = indices[k]
         if (owner !== w || state === undefined) return
@@ -553,12 +565,14 @@ export const alignSong = (
         stop = lastFrame[state] ?? from
         total += sure[state] ?? 0
         frameCount += stop - from + 1
+        letterSeconds.push(from / letters.frameRate)
       })
       if (start === -1) return undefined
       return {
         startSeconds: start / letters.frameRate,
         endSeconds: (stop + 1) / letters.frameRate,
-        confidence: total / frameCount
+        confidence: total / frameCount,
+        letterSeconds
       }
     })
     const found = timed.filter((word): word is AlignedWord => word !== undefined)
