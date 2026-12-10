@@ -3,8 +3,10 @@
 import type { Chart, ChartLine, ChartNote, ChartWord, KeyShift, LyricLine, SongId } from "@karaoke/api"
 import { transposeSemitones } from "@karaoke/dsp"
 import { type AlignedLine, type AlignedLyrics, alignLyrics, wordsOf } from "./align.ts"
+import { X } from "./experiment.ts"
 import type { Letters } from "./letters.ts"
 import { segmentNotes } from "./segment.ts"
+import { fitNotesToSyllables } from "./syllableFit.ts"
 import { heldPitch, notesOfSyllables, notesOutside, startingWhereSung, syllablesSung } from "./syllableNotes.ts"
 import type { PitchTrack } from "./track.ts"
 
@@ -536,15 +538,127 @@ export const chartOf = (
   const sung = lyricLines === null || heardLetters === undefined ? [] : syllablesSung(lyricLines, heardLetters, track)
   const aligned = heardLetters === undefined ? undefined : startingWhereSung(heardLetters, sung)
   const timed = lyricLines === null ? [] : sourcedLines(lyricLines, heard, durationSeconds, aligned)
-  const { notes: own, claimed } = notesOfSyllables(track, sung, tuningOf(heard))
+  const { notes: ownRaw, claimed } = notesOfSyllables(track, sung, tuningOf(heard))
+  const own =
+    X.segPitch === true
+      ? ownRaw.map((note) => {
+          let best: ChartNote | undefined
+          let most = 0
+          for (const other of heard) {
+            const overlap = Math.min(note.endSeconds, other.endSeconds) - Math.max(note.startSeconds, other.startSeconds)
+            if (overlap > most) {
+              most = overlap
+              best = other
+            }
+          }
+          return best === undefined || most < (X.segPitchShare ?? 0) * (note.endSeconds - note.startSeconds)
+            ? note
+            : { ...note, midi: best.midi }
+        })
+      : X.segParts === true
+        ? ownRaw.flatMap((note) => {
+            const under = heard.filter(
+              (other) => other.endSeconds > note.startSeconds && other.startSeconds < note.endSeconds
+            )
+            if (under.length === 0) return [note]
+            const minPart = X.minPart ?? 0.1
+            const pieces: Array<ChartNote> = []
+            let from = note.startSeconds
+            let midi = under[0]?.midi ?? note.midi
+            for (let k = 1; k < under.length; k++) {
+              const other = under[k]
+              if (other === undefined) continue
+              const cut = other.startSeconds
+              if (
+                Math.abs(other.midi - midi) >= (X.partSemis ?? 0.7) &&
+                cut - from >= minPart &&
+                note.endSeconds - cut >= minPart
+              ) {
+                pieces.push({ startSeconds: from, endSeconds: cut, midi })
+                from = cut
+                midi = other.midi
+              } else if (cut - from < minPart && pieces.length === 0 && X.scoopToNext !== false) {
+                midi = other.midi
+              }
+            }
+            pieces.push({ startSeconds: from, endSeconds: note.endSeconds, midi })
+            return pieces
+          })
+        : ownRaw
   const elsewhere = fitNotesToWords(
     notesOutside(heard, claimed),
     timed.flatMap(({ line, found }) => (found ? [] : line.words)),
     track
   )
-  const combined = [...own, ...elsewhere].sort((a, b) => a.startSeconds - b.startSeconds)
+  if (X.keepHeard !== undefined) X.keepHeard.notes = heard
+  const clipped = (notes: ReadonlyArray<ChartNote>): Array<ChartNote> => {
+    if (X.runs === true) {
+      // The segmentation's voice, as runs of notes with gaps shorter than `gap` joined.
+      const gap = X.gap ?? 0.05
+      const runs: Array<{ start: number; end: number }> = []
+      for (const other of heard) {
+        const last = runs.at(-1)
+        if (last !== undefined && other.startSeconds - last.end < gap) last.end = Math.max(last.end, other.endSeconds)
+        else runs.push({ start: other.startSeconds, end: other.endSeconds })
+      }
+      return notes.flatMap((note) => {
+        const inside = runs.filter((run) => run.end > note.startSeconds && run.start < note.endSeconds)
+        if (inside.length === 0) return X.dropUnheard === true ? [] : [note]
+        const firstRun = inside[0]
+        if (firstRun === undefined) return [note]
+        const kept: Array<ChartNote> = [
+          {
+            ...note,
+            startSeconds: X.clipStart === true ? Math.max(note.startSeconds, firstRun.start) : note.startSeconds,
+            endSeconds: Math.max(Math.min(note.endSeconds, firstRun.end), note.startSeconds + (X.minLen ?? 0.08))
+          }
+        ]
+        for (const run of inside.slice(1)) {
+          const from = run.start
+          const to = Math.min(note.endSeconds, run.end)
+          if (X.restNotes === true && to - from >= (X.restMin ?? 0.15)) kept.push({ ...note, startSeconds: from, endSeconds: to })
+          else if (X.extendTo === true) {
+            const lastKept = kept.at(-1)
+            if (lastKept !== undefined) kept[kept.length - 1] = { ...lastKept, endSeconds: to }
+          }
+        }
+        return kept
+      })
+    }
+    if (X.clipEnd !== true && X.clipStart !== true) return [...notes]
+    return notes.flatMap((note) => {
+      const under = heard.filter((other) => other.endSeconds > note.startSeconds && other.startSeconds < note.endSeconds)
+      if (under.length === 0) return X.dropUnheard === true ? [] : [note]
+      const first = Math.max(note.startSeconds, under[0]?.startSeconds ?? note.startSeconds)
+      const last = Math.min(note.endSeconds, under.at(-1)?.endSeconds ?? note.endSeconds)
+      const startSeconds = X.clipStart === true ? first : note.startSeconds
+      const endSeconds = X.clipEnd === true ? Math.max(last, startSeconds + (X.minLen ?? 0.08)) : note.endSeconds
+      return [{ ...note, startSeconds, endSeconds: Math.min(endSeconds, note.endSeconds) }]
+    })
+  }
+  if (X.tag === true) {
+    for (const note of own) (note as { src?: string }).src = "syl"
+    for (const note of elsewhere) (note as { src?: string }).src ??= "seg"
+  }
+  const combined =
+    X.fromSeg === true
+      ? fitNotesToSyllables(
+          fitNotesToWords(
+            heard,
+            timed.flatMap(({ line, found }) => (found ? [] : line.words)),
+            track
+          ),
+          sung,
+          own,
+          claimed
+        )
+      : [...clipped(own), ...elsewhere].sort((a, b) => a.startSeconds - b.startSeconds)
   // The tracker's octave errors are put right among the syllables' notes too; none is dropped: its syllable is sung.
-  const notes = fixStrays(fixOctaveSlips(combined), false)
+  let notes = fixStrays(fixOctaveSlips(combined), false)
+  if (X.round === true) {
+    const t = tuningOf(notes)
+    notes = notes.map((note) => ({ ...note, midi: Math.round(note.midi - t) + t }))
+  }
   const lengths = notes.map((note) => note.endSeconds - note.startSeconds)
   const pitches = notes.map((note) => note.midi)
   return {

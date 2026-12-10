@@ -1,0 +1,138 @@
+import type { ChartNote } from "@karaoke/api"
+import { X } from "./experiment.ts"
+import type { SungSyllable } from "./syllableNotes.ts"
+
+/*
+ * Experiment: the segmentation's notes (`segment.ts`), fitted to the sung
+ * syllables (`syllableNotes.ts`).
+ */
+
+const MIN_SECONDS = 0.06
+
+export const fitNotesToSyllables = (
+  heard: ReadonlyArray<ChartNote>,
+  syllables: ReadonlyArray<SungSyllable>,
+  own: ReadonlyArray<ChartNote>,
+  claimed: ReadonlyArray<readonly [number, number]> = []
+): Array<ChartNote> => {
+  const notes = heard.map((note) => ({ ...note }))
+  const lead = syllables.filter((syllable) => !syllable.backing)
+  const snap = X.snapSeconds ?? 0.1
+  const added: Array<ChartNote> = []
+  for (const syllable of lead) {
+    const t = syllable.startSeconds
+    let nearest = -1
+    for (let j = 0; j < notes.length; j++) {
+      const note = notes[j]
+      if (note === undefined) continue
+      const off = Math.abs(note.startSeconds - t)
+      if (off <= snap && (nearest === -1 || off < Math.abs((notes[nearest]?.startSeconds ?? 0) - t))) nearest = j
+    }
+    if (nearest !== -1) {
+      const note = notes[nearest]
+      if (note === undefined || X.move === false) continue
+      if (t > note.endSeconds - MIN_SECONDS) continue
+      const before = notes[nearest - 1]
+      if (before !== undefined && before.endSeconds > t) {
+        if (t - before.startSeconds < MIN_SECONDS) continue
+        before.endSeconds = t
+      }
+      note.startSeconds = t
+      continue
+    }
+    const inside = notes.findIndex(
+      (note) => note.startSeconds + MIN_SECONDS <= t && t <= note.endSeconds - MIN_SECONDS
+    )
+    const note = notes[inside]
+    if (note !== undefined) {
+      if (X.cut === false) continue
+      notes.splice(inside, 1, { ...note, endSeconds: t }, { ...note, startSeconds: t })
+      continue
+    }
+    if (X.add === false) continue
+    // No note near: the syllable's own note, where nothing else is sung.
+    const mine = own.find((other) => Math.abs(other.startSeconds - t) < 1e-6)
+    if (mine === undefined) continue
+    const next = notes.find((other) => other.startSeconds > t)
+    const end = Math.min(mine.endSeconds, next?.startSeconds ?? Number.POSITIVE_INFINITY)
+    if (end - t >= MIN_SECONDS) added.push({ ...mine, endSeconds: end })
+  }
+  let fitted = [...notes, ...added].sort((a, b) => a.startSeconds - b.startSeconds)
+  if (X.mergeShort !== undefined) {
+    // Inside a syllable, a note shorter than `mergeShort` that follows straight on from another joins the longer of its neighbours in it.
+    const starts = lead.map((syllable) => syllable.startSeconds)
+    const syllableOf = (seconds: number) => {
+      let k = -1
+      for (let i = 0; i < starts.length && (starts[i] ?? 0) <= seconds + 1e-6; i++) k = i
+      return k
+    }
+    let changed = true
+    while (changed) {
+      changed = false
+      for (let i = 0; i < fitted.length; i++) {
+        const note = fitted[i]
+        if (note === undefined || note.endSeconds - note.startSeconds >= X.mergeShort) continue
+        const k = syllableOf(note.startSeconds)
+        if (k === -1) continue
+        const before = fitted[i - 1]
+        const after = fitted[i + 1]
+        const joinBefore =
+          before !== undefined && Math.abs(before.endSeconds - note.startSeconds) < 0.02 && syllableOf(before.startSeconds) === k && Math.abs(starts[k]! - note.startSeconds) > 1e-6
+        const joinAfter =
+          after !== undefined && Math.abs(note.endSeconds - after.startSeconds) < 0.02 && syllableOf(after.startSeconds) === k && Math.abs(starts[k]! - after.startSeconds) > 1e-6
+        if (joinBefore && (!joinAfter || (before?.endSeconds ?? 0) - (before?.startSeconds ?? 0) >= (after?.endSeconds ?? 0) - (after?.startSeconds ?? 0))) {
+          fitted[i - 1] = { ...before!, endSeconds: note.endSeconds }
+          fitted.splice(i, 1)
+          changed = true
+          break
+        }
+        if (joinAfter) {
+          fitted[i + 1] = { ...after!, startSeconds: note.startSeconds }
+          fitted.splice(i, 1)
+          changed = true
+          break
+        }
+      }
+    }
+  }
+  if (X.sameMerge !== undefined) {
+    // Inside a syllable, a note on the pitch of the note it follows straight on from is the same note: the onset cut it wrongly.
+    const starts = lead.map((syllable) => syllable.startSeconds)
+    const syllableOf = (seconds: number) => {
+      let k = -1
+      for (let i = 0; i < starts.length && (starts[i] ?? 0) <= seconds + 1e-6; i++) k = i
+      return k
+    }
+    const isStart = new Set(starts)
+    const merged: Array<ChartNote> = []
+    for (const note of fitted) {
+      const before = merged.at(-1)
+      const k = syllableOf(note.startSeconds)
+      if (
+        before !== undefined &&
+        k !== -1 &&
+        !isStart.has(note.startSeconds) &&
+        syllableOf(before.startSeconds) === k &&
+        note.startSeconds - before.endSeconds < (X.sameGap ?? 0.02) &&
+        Math.abs(note.midi - before.midi) < X.sameMerge
+      ) {
+        const a = before.endSeconds - before.startSeconds
+        const b = note.endSeconds - note.startSeconds
+        merged[merged.length - 1] = { ...before, endSeconds: note.endSeconds, midi: (a * before.midi + b * note.midi) / (a + b) }
+      } else merged.push(note)
+    }
+    fitted = merged
+  }
+  if (X.dropFloating === true) {
+    // Inside the syllables' time, a note that starts no syllable and doesn't carry one on is someone else's.
+    const starts = new Set(lead.map((syllable) => syllable.startSeconds))
+    const gap = X.floatGap ?? 0.05
+    fitted = fitted.filter((note, i) => {
+      const inClaim = claimed.some(([a, b]) => note.startSeconds >= a - 1e-6 && note.endSeconds <= b + (X.claimSlack ?? 0.05))
+      if (!inClaim || starts.has(note.startSeconds)) return true
+      const before = fitted[i - 1]
+      return before !== undefined && note.startSeconds - before.endSeconds < gap
+    })
+  }
+  return fitted
+}
