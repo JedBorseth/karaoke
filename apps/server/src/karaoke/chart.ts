@@ -4,6 +4,7 @@ import type { Chart, ChartLine, ChartNote, ChartWord, KeyShift, LyricLine, SongI
 import { transposeSemitones } from "@karaoke/dsp"
 import { type AlignedLine, type AlignedLyrics, alignLyrics, wordsOf } from "./align.ts"
 import type { Letters } from "./letters.ts"
+import { retimeNotes, sungSyllables } from "./timing.ts"
 import type { PitchTrack } from "./track.ts"
 
 /*
@@ -19,7 +20,8 @@ import type { PitchTrack } from "./track.ts"
  *   chart has a note a syllable, and a sung word left without a note gets
  *   one. Against hand-made UltraStar charts this finds more of their notes
  *   at the right time and pitch (onset F1 62% to 73% on Mr. Brightside)
- *   without losing pitch accuracy; see the `sync-review` skill.
+ *   without losing pitch accuracy; see the `sync-review` skill. Last, each
+ *   note is started where a person would start it (`timing.ts`).
  * - Words: where the alignment model heard them sung (`align.ts`), when
  *   the vocals were run through it, each held while its singing goes on.
  *   A line it couldn't find, or a song without it, is timed from LRCLIB
@@ -614,6 +616,11 @@ export const fitNotesToWords = (
 /** A song's chart in its own key, as it is kept: the API's `Chart` without the song and key. */
 export type SongChart = Omit<Chart, "videoId" | "keyShift">
 
+export interface ChartOptions {
+  /** Whether each note is started where a person would start it (`timing.ts`); default: yes. */
+  readonly retime?: boolean
+}
+
 /**
  * The chart of a song in its own key: its notes, and its lines when it has
  * timed lyrics, lined up with the singing when the vocals' `letters` were
@@ -622,7 +629,8 @@ export type SongChart = Omit<Chart, "videoId" | "keyShift">
 export const chartOf = (
   track: PitchTrack,
   lyricLines: ReadonlyArray<LyricLine> | null,
-  letters: Letters | null = null
+  letters: Letters | null = null,
+  options: ChartOptions = {}
 ): SongChart => {
   const heard = notesOf(track)
   const durationSeconds = track.midi.length / track.frameRate
@@ -642,11 +650,15 @@ export const chartOf = (
                 heard.map((note) => note.startSeconds)
               )
         )
-  const notes = fitNotesToWords(
-    heard,
-    timed.flatMap((line) => line.words),
-    track
-  )
+  const words = timed.flatMap((line) => line.words)
+  // Which notes there are, then when a person would start each (`timing.ts`).
+  const fitted = fitNotesToWords(heard, words, track)
+  const notes =
+    options.retime === false
+      ? fitted
+      : retimeNotes(fitted, track, {
+          words: words.map((word) => ({ startSeconds: word.startSeconds, syllables: sungSyllables(word.text) }))
+        })
   const lengths = notes.map((note) => note.endSeconds - note.startSeconds)
   const pitches = notes.map((note) => note.midi)
   return {

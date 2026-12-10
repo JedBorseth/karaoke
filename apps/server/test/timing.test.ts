@@ -1,5 +1,6 @@
 import { assert, describe, it } from "@effect/vitest"
-import type { ChartNote } from "@karaoke/api"
+import type { ChartNote, LyricLine } from "@karaoke/api"
+import { chartOf } from "../src/karaoke/chart.ts"
 import { joinScoops, retimeNotes, sungSyllables, vowelOnset } from "../src/karaoke/timing.ts"
 import type { PitchTrack } from "../src/karaoke/track.ts"
 
@@ -181,5 +182,42 @@ describe("starting a note at its vowel", () => {
       assert.isAbove(found.endSeconds - found.startSeconds, 0.079)
       assert.isAtLeast(found.startSeconds, retimed[i - 1]?.endSeconds ?? 0)
     })
+  })
+})
+
+describe("the chart's notes, retimed", () => {
+  const lyric = (startSeconds: number, text: string): LyricLine => ({ startSeconds, text, words: [] })
+  // "stay" slid up into from 0.5 s, then "now" after a rest.
+  const track = trackOf([
+    [Number.NaN, 0.5, 0],
+    [58, 0.12, 0.2],
+    [60, 0.6, 0.2],
+    [Number.NaN, 0.4, 0],
+    [62, 0.5, 0.2],
+    [Number.NaN, 0.5, 0]
+  ])
+
+  it("joins the scoop by default, and leaves the notes as found when asked", () => {
+    const lines = [lyric(0.5, "stay"), lyric(1.62, "now")]
+    const found = chartOf(track, lines, null, { retime: false })
+    const retimed = chartOf(track, lines)
+    assert.deepStrictEqual(
+      found.notes.map((heard) => Math.round(heard.midi)),
+      [58, 60, 62]
+    )
+    assert.deepStrictEqual(
+      retimed.notes.map((heard) => Math.round(heard.midi)),
+      [60, 62]
+    )
+    assert.closeTo(retimed.notes[0]?.startSeconds ?? 0, 0.5, 0.02)
+    // Each line counts its notes as they are now.
+    assert.deepStrictEqual(
+      found.lines.map((line) => line.noteCount),
+      [2, 1]
+    )
+    assert.deepStrictEqual(
+      retimed.lines.map((line) => line.noteCount),
+      [1, 1]
+    )
   })
 })
