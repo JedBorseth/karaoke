@@ -64,6 +64,7 @@ Against hand-made charts, notes and words:
 
 ```sh
 node apps/server/scripts/chart-vs-human.ts $DATA $WORK/eval            # the table
+node apps/server/scripts/chart-vs-human.ts --no-lyrics $DATA $WORK/eval # the notes from the vocals alone (segment.ts), before the words have their say
 ```
 
 | Column           | Means                                                                       | Good                                 |
@@ -75,7 +76,30 @@ node apps/server/scripts/chart-vs-human.ts $DATA $WORK/eval            # the tab
 | extra            | share of our notes' time where the human chart has none                     | down (they leave breaths out)        |
 | words ±0.15/±0.3 | human chart's words we start that near, matched in order by spelling        | up                                   |
 
-The first run fits each chart to our copy of the song (offset, octave and a slow drift) and keeps the fit beside it (`ultrastar.fit.json`), so later runs are held up against the same thing; delete it to fit again. Fit it from a SwiftF0 `pitch.json`. To score `main` for a before/after, check it out in a scratch worktree (`git worktree add $WORK/main origin/main`, symlink `node_modules`), copy the script in if it isn't there, and run it there against the same `$WORK/eval`.
+A second table has more to steer by:
+
+| Column         | Means                                                                                              | Good                                           |
+| -------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| F1 50 / F1 200 | the F1 with starts within 50 ms / 200 ms                                                           | far apart: the misses are near misses          |
+| F1 oct         | the F1 with octaves aside, as the app scores a singer                                              | above F1: the chart is in another octave there |
+| F1 len         | the F1 where the note's end must match too                                                         | low everywhere: people end notes early         |
+| game P / R / F | what the app's own scorer gives a perfect singer of their chart on ours (P), of ours on theirs (R) | up; two human charts reach 76–87               |
+| dropped        | notes of their chart left out: sung where our copy has nothing                                     | 0 unless the copies differ                     |
+
+`game F` does not move when the whole chart is a few tens of ms early or late (the app's scorer finds the singer's lag itself), so it cannot be gamed by a constant shift; F1 can move a point or two.
+
+```sh
+node apps/server/scripts/chart-vs-human.ts $DATA $WORK/eval --why                  # their notes we miss and our notes that match nothing, by cause
+node apps/server/scripts/chart-vs-human.ts $DATA $WORK/eval <id> --range 60 75     # every note of both charts in those seconds, with its cause
+node apps/server/scripts/chart-vs-human.ts $DATA $WORK/eval --fit                  # each fit, and how far to trust it
+node apps/server/scripts/chart-vs-human.ts $DATA $WORK/eval --between              # the song's hand-made charts against each other: the ceiling
+```
+
+The first run fits each chart to our copy of the song and keeps the fit beside it (`ultrastar.fit.json`), so later runs are held up against the same thing; delete it, or pass `--refit`, to fit again. Fit it from a SwiftF0 `pitch.json`. The fit is the chart's key and octave and, for each stretch without an edit between the two copies, an offset and a slow drift; notes of a section our copy lacks are left out. It comes from the pitch track alone, never from our notes, so a change to the notes cannot move it.
+
+**Read `--fit` for every new song before you believe its row.** A chart whose frames agree with the vocals under about 60% (whispered or spoken singing, two singers in harmony) has a fit that rests on little: check it another way (the words' column, or line the chart's own video up with our audio). "voice starts N ms after their notes" and "our words start N ms after theirs" should both be within about 50 ms of 0; a window whose best shift is far from 0 with much better agreement there is an edit the fit missed. A second chart of a song is often a copy of the first with another `#GAP`: `--between` shows 100%.
+
+To score `main` for a before/after, check it out in a scratch worktree (`git worktree add $WORK/main origin/main`, symlink `node_modules`), copy the scripts in if they aren't there, and run it there against the same `$WORK/eval`.
 
 Against Whisper, words only:
 

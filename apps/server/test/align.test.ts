@@ -334,3 +334,24 @@ describe("the chart store", () => {
     }).pipe(Effect.provide(NodeServices.layer))
   )
 })
+
+describe("the letters' times", () => {
+  it("says when each of a word's letters is first heard, one for each of its tokens", () => {
+    // `hear` sings a letter every three frames, with a two-frame gap between words.
+    const letters = hear(4, [[1, "hello you"]])
+    const aligned = alignWords(letters, ["hello", "you"], 0, 4)
+    const [hello, you] = aligned?.words ?? []
+    assert.deepStrictEqual(
+      hello?.letterSeconds.map((seconds) => Number(seconds.toFixed(2))),
+      [1, 1.06, 1.12, 1.18, 1.24]
+    )
+    assert.strictEqual(hello?.letterSeconds[0], hello?.startSeconds)
+    assert.strictEqual(you?.letterSeconds.length, tokensOf("you").length)
+    // The whole-song path gives them too.
+    const song = alignLyrics(letters, [{ startSeconds: 1, text: "hello you", words: [] }], 4)
+    assert.deepStrictEqual(
+      song.lines[0]?.words[0]?.letterSeconds.map((seconds) => Number(seconds.toFixed(2))),
+      [1, 1.06, 1.12, 1.18, 1.24]
+    )
+  })
+})

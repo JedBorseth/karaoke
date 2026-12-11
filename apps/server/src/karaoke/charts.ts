@@ -25,7 +25,7 @@ import { isCurrentTracker, type PitchTrack, pitchTrackOf } from "./track.ts"
  */
 
 /** Changes when charts come out differently, so kept ones are made again. */
-export const CHART_VERSION = 4
+export const CHART_VERSION = 5
 
 export const CHART_FILE = "chart.json"
 export const PITCH_FILE = "pitch.json"
