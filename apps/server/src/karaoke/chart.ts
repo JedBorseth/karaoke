@@ -8,8 +8,6 @@ import { endWhereFading } from "./noteEnds.ts"
 import { segmentNotes } from "./segment.ts"
 import { fitNotesToSyllables } from "./syllableFit.ts"
 import { notesOfSyllables, startingWhereSung, syllablesSung } from "./syllableNotes.ts"
-import { syllableCount } from "./syllables.ts"
-import { retimeNotes } from "./timing.ts"
 import type { PitchTrack } from "./track.ts"
 
 /*
@@ -443,17 +441,6 @@ const sourcedLines = (
 /** A song's chart in its own key, as it is kept: the API's `Chart` without the song and key. */
 export type SongChart = Omit<Chart, "videoId" | "keyShift">
 
-export interface ChartOptions {
-  /**
-   * Whether each note is then started where a person would start it
-   * (`timing.ts`: scoops joined, starts moved to the vowel's rise); default:
-   * no. It helped notes cut from the pitch track alone, but adds nothing to
-   * notes started at the syllables (-0.4 F1 against hand-made charts, eight
-   * songs), so it is here for a pitch track without lyrics to try.
-   */
-  readonly retime?: boolean
-}
-
 /**
  * The chart of a song in its own key: its notes, and its lines when it has
  * timed lyrics, lined up with the singing when the vocals' `letters` were
@@ -468,8 +455,7 @@ export interface ChartOptions {
 export const chartOf = (
   track: PitchTrack,
   lyricLines: ReadonlyArray<LyricLine> | null,
-  letters: Letters | null = null,
-  options: ChartOptions = {}
+  letters: Letters | null = null
 ): SongChart => {
   const heard = notesOf(track)
   const durationSeconds = track.midi.length / track.frameRate
@@ -494,16 +480,8 @@ export const chartOf = (
     claimed,
     timed.map(({ line, found }) => ({ startSeconds: line.startSeconds, endSeconds: line.endSeconds, found }))
   )
-  const retimed =
-    options.retime === true
-      ? retimeNotes(fitted, track, {
-          words: timed
-            .flatMap(({ line }) => line.words)
-            .map((word) => ({ startSeconds: word.startSeconds, syllables: syllableCount(word.text) }))
-        })
-      : fitted
   // The tracker's octave errors are put right among the syllables' notes too; none is dropped: its syllable is sung.
-  const notes = endWhereFading(fixStrays(fixOctaveSlips(retimed), false), track)
+  const notes = endWhereFading(fixStrays(fixOctaveSlips(fitted), false), track)
   const lengths = notes.map((note) => note.endSeconds - note.startSeconds)
   const pitches = notes.map((note) => note.midi)
   return {
