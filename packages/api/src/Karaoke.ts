@@ -110,7 +110,13 @@ export const Chart = Schema.Struct({
   /** Every sung note, in order of `startSeconds`. */
   notes: Schema.Array(ChartNote),
   /** The sung lines, in order. Empty when the song has no timed lyrics. */
-  lines: Schema.Array(ChartLine)
+  lines: Schema.Array(ChartLine),
+  /**
+   * Who charted the song by hand, when its notes and words are a person's
+   * UltraStar chart rather than heard in the vocals: the chart's creator, or
+   * where it came from.
+   */
+  madeBy: Schema.optional(Schema.String)
 })
 export type Chart = typeof Chart.Type
 

@@ -14,6 +14,7 @@ import { Catalog, SEED_SONGS } from "../src/catalog/index.ts"
 import { ApiRoutes, QueueHandlers } from "../src/http.ts"
 import type { SongChart } from "../src/karaoke/chart.ts"
 import { ChartLyrics } from "../src/karaoke/charts.ts"
+import { HandCharts } from "../src/karaoke/handCharts.ts"
 import { KaraokeJobs } from "../src/karaoke/jobs.ts"
 import { KeyShifts } from "../src/karaoke/keyService.ts"
 import { KaraokeHandlers } from "../src/karaoke/routes.ts"
@@ -388,6 +389,7 @@ describe("KaraokePrepLive", () => {
         Layer.provide(Catalog.makeMemoryLayer(SEED_SONGS)),
         Layer.provide(NoAudio),
         Layer.provide(ChartLyrics.layerNone),
+        Layer.provide(HandCharts.layerNone),
         Layer.provide(KaraokeJobs.layer),
         Layer.provide(
           ConfigProvider.layer(ConfigProvider.fromEnv({ env: { KARAOKE_DATA_DIR: dataDir, KARAOKE_DEVICE: "cpu" } }))

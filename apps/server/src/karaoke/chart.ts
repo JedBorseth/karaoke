@@ -1,7 +1,16 @@
 // Adapted from joshborseth/music (MIT, © 2026 Joshua Borseth)
 
-import type { Chart, ChartLine, ChartNote, ChartWord, KeyShift, LyricLine, SongId } from "@karaoke/api"
+import {
+  type Chart,
+  ChartLine,
+  ChartNote,
+  type ChartWord,
+  type KeyShift,
+  type LyricLine,
+  type SongId
+} from "@karaoke/api"
 import { transposeSemitones } from "@karaoke/dsp"
+import { Schema } from "effect"
 import { type AlignedLine, type AlignedLyrics, alignLyrics, wordsOf } from "./align.ts"
 import type { Letters } from "./letters.ts"
 import { endWhereFading } from "./noteEnds.ts"
@@ -442,6 +451,16 @@ const sourcedLines = (
 /** A song's chart in its own key, as it is kept: the API's `Chart` without the song and key. */
 export type SongChart = Omit<Chart, "videoId" | "keyShift">
 
+/** `SongChart` as it is written down: in `chart.json`, and by the hand-chart runner. */
+export const SongChartSchema = Schema.Struct({
+  tuning: Schema.Finite,
+  low: Schema.Finite,
+  high: Schema.Finite,
+  notes: Schema.Array(ChartNote),
+  lines: Schema.Array(ChartLine),
+  madeBy: Schema.optional(Schema.String)
+})
+
 /**
  * The chart of a song in its own key: its notes, and its lines when it has
  * timed lyrics, lined up with the singing when the vocals' `letters` were
@@ -499,20 +518,44 @@ export const chartOf = (
   }
   // Ending the model's notes where the sound fades, or fitting them to the syllables, makes them no better.
   const notes = heardNotes === null ? byRules() : fixStrays(fixOctaveSlips(notesFrom(heardNotes, track)))
+  // Each line's notes again, as the syllables added, cut and dropped some.
+  return songChartOf(
+    notes,
+    timed.map(({ line }) => line)
+  )
+}
+
+/**
+ * A chart from its notes and its lines' words: the recording's tuning (by
+ * default the notes' own), the song's range, and each line's notes.
+ */
+export const songChartOf = (
+  notes: ReadonlyArray<ChartNote>,
+  lines: ReadonlyArray<Omit<ChartLine, "firstNote" | "noteCount">>,
+  tuning: number = tuningOf(notes)
+): SongChart => {
   const lengths = notes.map((note) => note.endSeconds - note.startSeconds)
   const pitches = notes.map((note) => note.midi)
   return {
-    tuning: tuningOf(notes),
+    tuning,
     low: notes.length > 0 ? weightedQuantile(pitches, lengths, 0.03) : DEFAULT_LOW,
     high: notes.length > 0 ? weightedQuantile(pitches, lengths, 0.97) : DEFAULT_HIGH,
-    notes,
-    // Each line's notes again, as the syllables added, cut and dropped some.
-    lines: timed.map(({ line }) => ({ ...line, ...lineNotes(notes, line.startSeconds, line.endSeconds) }))
+    notes: [...notes],
+    lines: lines.map((line) => ({ ...line, ...lineNotes(notes, line.startSeconds, line.endSeconds) }))
   }
 }
 
 /** The song's chart as the API answers it, its notes moved by `keyShift` semitones. */
 export const chartFor = (videoId: SongId, chart: SongChart, keyShift: KeyShift): Chart => {
   const { low, high, notes } = transposeSemitones(chart, keyShift)
-  return { videoId, keyShift, tuning: chart.tuning, low, high, notes, lines: chart.lines }
+  return {
+    videoId,
+    keyShift,
+    tuning: chart.tuning,
+    low,
+    high,
+    notes,
+    lines: chart.lines,
+    ...(chart.madeBy === undefined ? {} : { madeBy: chart.madeBy })
+  }
 }

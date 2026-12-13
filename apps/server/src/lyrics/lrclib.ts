@@ -160,7 +160,10 @@ export const performanceOf = (title: string): string =>
  * same artists, and the same performance: a live take or a remix is timed
  * to other singing than the studio recording, either way round.
  */
-const isSameSong = (record: LrclibRecord, query: LyricsQuery): boolean => {
+export const isSameSong = (
+  record: Pick<LrclibRecord, "trackName" | "artistName">,
+  query: Pick<LyricsQuery, "title" | "artist">
+): boolean => {
   const titles = titleForms(query.title, query.artist)
   const recordTitles = titleForms(record.trackName, record.artistName)
   const names = Arr.filter(Arr.map(artistNames(query.artist), comparable), Str.isNonEmpty)
