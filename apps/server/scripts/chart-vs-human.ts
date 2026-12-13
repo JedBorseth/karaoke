@@ -12,6 +12,10 @@
  * notes from the vocals alone (`notesOf`), which is how to judge them
  * apart from what the words do to them. Its words columns are empty.
  *
+ * The notes are the note model's (`noteModel.ts`), heard here as the
+ * server's note runner hears them; `NOTES=rules` charts them by the rules
+ * alone.
+ *
  * `<evalDir>/<videoId>/` holds `lyrics.json` (what `GET /lyrics/:videoId`
  * answers) and one or more `ultrastar*.txt`. Never commit those: they hold
  * the song's lyrics.
@@ -62,9 +66,11 @@
 import fs from "node:fs"
 import path from "node:path"
 import type { ChartNote, LyricLine } from "@karaoke/api"
-import { Option } from "effect"
+import { Effect, Option } from "effect"
 import { chartOf, type SongChart } from "../src/karaoke/chart.ts"
 import { lettersFrom } from "../src/karaoke/letters.ts"
+import { NOTE_MODEL_PATH } from "../src/karaoke/noteModel.ts"
+import { hearNotes } from "../src/karaoke/noteOnnx.ts"
 import { pitchTrackOf } from "../src/karaoke/track.ts"
 import {
   applyFit,
@@ -127,7 +133,12 @@ for (const id of ids) {
     ? (readJson(path.join(songDir, "chart.json")) as { readonly chart: SongChart }).chart
     : flags.has("--no-lyrics")
       ? chartOf(track, null)
-      : chartOf(track, lyrics.lines, letters)
+      : chartOf(
+          track,
+          lyrics.lines,
+          letters,
+          process.env.NOTES === "rules" ? null : await Effect.runPromise(hearNotes(NOTE_MODEL_PATH, track, letters, 4))
+        )
   const frames = framesOf(track)
   const fitted: Array<{ readonly file: string; readonly human: Human; readonly fit: Fit }> = []
   for (const file of charts) {
