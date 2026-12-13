@@ -57,7 +57,12 @@ const sing = (notes: ReadonlyArray<ChartNote>, seconds: number): Vocals => {
   return { frameRate: FRAME_RATE, midi }
 }
 
-const chartOf = (notes: ReadonlyArray<HumanNote>): Human => ({ notes: [...notes], words: [], beatSeconds: 0.05 })
+const chartOf = (notes: ReadonlyArray<HumanNote>): Human => ({
+  notes: [...notes],
+  words: [],
+  beatSeconds: 0.05,
+  header: new Map()
+})
 
 const moved = (note: HumanNote, by: number, pitch = 0): HumanNote => ({
   ...note,
@@ -277,11 +282,12 @@ describe("fitFrom and applyFit", () => {
       { startSeconds: 109, endSeconds: 110, midi: 9, text: "c" }
     ],
     words: [
-      { text: "before", start: 5 },
-      { text: "a", start: 10 },
-      { text: "c", start: 109 }
+      { text: "before", start: 5, end: 6, line: 0 },
+      { text: "a", start: 10, end: 11, line: 0 },
+      { text: "c", start: 109, end: 110, line: 1 }
     ],
-    beatSeconds: 0.05
+    beatSeconds: 0.05,
+    header: new Map()
   }
 
   it("reads a fit kept before segments as one segment with a drift", () => {

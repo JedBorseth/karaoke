@@ -292,6 +292,7 @@ token server is unauthenticated, so keep it that way.
 | `KARAOKE_THREADS`          | `4`                                                          | CPU threads for the model when it runs on the CPU                                                                                                  |
 | `KARAOKE_KEYS_MAX_BYTES`   | 512 MiB                                                      | Key change cache size (`<data>/karaoke/keys`); least recently used go first, keys the queue wants never                                            |
 | `LRCLIB_URL`               | `https://lrclib.net`                                         | LRCLIB base URL for synced lyrics lookup                                                                                                           |
+| `HAND_CHARTS_URL`          | allkaraoke's `public/songs/` on GitHub                       | Where hand-made UltraStar charts and their `index.json` are fetched from ([Melody chart](#melody-chart)); empty turns them off                     |
 | `KARAOKE_PARTY_CODE`       | unset                                                        | Party code guests must enter ([Hosting a party](#hosting-a-party)); unset, everyone who reaches the server gets in                                 |
 | `KARAOKE_MUSIC_VIDEOS`     | `true`                                                       | Find, line up and download each queued song's music video ([Music videos](#music-videos)); `false` turns it off                                    |
 | `MUSIC_VIDEO_HEIGHT`       | `720`                                                        | The tallest music video picture downloaded, in lines (`1080` for sharper, heavier videos)                                                          |
@@ -361,22 +362,38 @@ of main memory.
 
 ### Melody chart
 
-The notes on the TV come from the separated vocals. The separation runner
+A song with a hand-made chart is played from it. [allkaraoke](https://github.com/Asvarox/allkaraoke)
+keeps about 8,000 UltraStar charts that people made by hand, each timed to a
+YouTube video. When a song is charted, the server looks it up in their index:
+first the song's very video, then the same title by the same artist. It
+fetches the chart and lines it up with our copy of the song from the vocals'
+pitch (`ultrastar.ts`: its offset, a slow drift, its key and octave, and any
+section one copy has and the other lacks). It plays the chart only when the
+vocals sing its notes at least 40% of the time and most of the song agrees
+with it; on the bench, charts score 47–90% on their own songs and at most 33%
+on others. Its notes and words are then the person's, and the TV credits them
+("Chart by …"). The charts carry their songs' lyrics and no licence, so they
+are fetched, never kept in the repository. `HAND_CHARTS_URL` points at another
+copy, or turns them off.
+
+Every other song is charted from the separated vocals. The separation runner
 tracks their pitch with [SwiftF0](https://github.com/lars76/swift-f0) (MIT,
 135 kB, about 3 s a song on the CPU) and keeps it as `pitch.json`. The
 server downloads the model into `<data>/models/swift-f0.onnx` the first time
 it needs it, from the commit it was tested at, and checks its SHA-256.
-Without it (offline, say) the pitch is tracked with YIN, as before. When the
-song is charted, notes are cut from the pitch where the voice stops or holds a
-new pitch, then fitted to the words: a note sung across two words is cut
-where the second starts, and a sung word with no note gets one. Songs
-separated before SwiftF0 have their kept vocals tracked again (a few seconds)
-the next time they are charted.
+Without it (offline, say) the pitch is tracked with YIN, as before. A small
+note model of ours (`apps/server/models/notes-1.onnx`, 524 kB, trained on 72
+hand-made charts by `scripts/notes/`) then reads the notes off the pitch and
+the letters the alignment model heard, in a process of its own (about 1.5 s
+a song); when it can't, rules cut the notes from the pitch and fit them to
+the sung syllables. Songs separated before SwiftF0 have their kept vocals
+tracked again (a few seconds) the next time they are charted.
 
-Against hand-made UltraStar charts of four songs, this finds 66–73% of their
-notes at the right time and pitch (onset+pitch F1; it was 47–62% with YIN).
-Two hand-made charts of the same song agree on about 86%. The `sync-review`
-skill (`.agents/skills/sync-review/`) has the yardstick.
+Against hand-made UltraStar charts of sixteen songs, the note model finds
+75–77% of their notes at the right time and pitch (onset+pitch F1; the rules
+71%, YIN about 55%). Two hand-made charts of the same song agree on about
+86%. The `sync-review` skill (`.agents/skills/sync-review/`) has the
+yardstick.
 
 ### Lyrics alignment
 

@@ -1,10 +1,10 @@
-import { ChartLine, ChartNote, type LyricLine, SongId } from "@karaoke/api"
+import { type LyricLine, SongId } from "@karaoke/api"
 import { Context, Effect, Layer, Option, Result, Schema } from "effect"
 import { Catalog } from "../catalog/index.ts"
 import { MATCHER_VERSION, plainTitle, queryOf } from "../lyrics/lrclib.ts"
 import { TimedLyrics } from "../lyrics/service.ts"
 import type { KaraokeCache } from "./cache.ts"
-import { chartOf, type SongChart } from "./chart.ts"
+import { chartOf, type SongChart, SongChartSchema } from "./chart.ts"
 import { LETTERS_FILE, type Letters, lettersFrom } from "./letters.ts"
 import { type HeardNotes, heardNotesFrom, NOTES_FILE, noteSourceOf } from "./noteModel.ts"
 import { isCurrentTracker, type PitchTrack, pitchTrackOf } from "./track.ts"
@@ -24,13 +24,16 @@ import { isCurrentTracker, type PitchTrack, pitchTrackOf } from "./track.ts"
  * tracked again first (`repitch`), when the store is given a way to: a few
  * seconds, once a song. If that fails, it is charted from the YIN track.
  *
+ * A song with a hand-made UltraStar chart that fits it is charted from that
+ * instead (`handChart`, `handChart.ts`): its notes and words are a person's.
+ *
  * The notes are the note model's (`noteModel.ts`) when the store is given a
  * way to hear them (`hearNotes`): about a second and a half a song, once,
  * kept as `notes.json`. If that fails, the rules chart them.
  */
 
 /** Changes when charts come out differently, so kept ones are made again. */
-export const CHART_VERSION = 6
+export const CHART_VERSION = 7
 
 export const CHART_FILE = "chart.json"
 export const PITCH_FILE = "pitch.json"
@@ -91,13 +94,7 @@ const StoredChart = Schema.Struct({
   hasLyrics: Schema.Boolean,
   /** The lyrics matcher that looked for its lyrics; charts from before it was kept count as 0. */
   matcher: Schema.optional(Schema.Number),
-  chart: Schema.Struct({
-    tuning: Schema.Finite,
-    low: Schema.Finite,
-    high: Schema.Finite,
-    notes: Schema.Array(ChartNote),
-    lines: Schema.Array(ChartLine)
-  })
+  chart: SongChartSchema
 })
 type StoredChart = typeof StoredChart.Type
 const StoredJson = Schema.fromJsonString(Schema.toCodecJson(StoredChart))
@@ -108,6 +105,7 @@ const encodeStored = Schema.encodeSync(StoredJson)
 const round = (value: number, places: number) => Math.round(value * 10 ** places) / 10 ** places
 
 const compact = (chart: SongChart): SongChart => ({
+  ...(chart.madeBy === undefined ? {} : { madeBy: chart.madeBy }),
   tuning: round(chart.tuning, 3),
   low: round(chart.low, 2),
   high: round(chart.high, 2),
@@ -158,7 +156,12 @@ export const makeChartStore = (
   /** Tracks a made track's vocals again with the current pitch tracker, into its `pitch.json`. */
   repitch?: (videoId: string) => Effect.Effect<void, string>,
   /** Hears a made track's notes with the note model (`noteModel.ts`), into its `notes.json`. */
-  hearNotes?: (videoId: string) => Effect.Effect<void, string>
+  hearNotes?: (videoId: string) => Effect.Effect<void, string>,
+  /**
+   * The song's chart from a hand-made chart that fits it (`handChart.ts`), or
+   * none. Failing means the charts couldn't be looked up just now.
+   */
+  handChart?: (videoId: string) => Effect.Effect<Option.Option<SongChart>, string>
 ): ChartStore => {
   const readTrack = (videoId: string) => Effect.map(cache.readText(videoId, PITCH_FILE), Option.map(pitchTrackOf))
 
@@ -212,17 +215,33 @@ export const makeChartStore = (
         yield* Effect.logWarning(`The song's ${PITCH_FILE} is unreadable; it has no chart`, videoId)
         return Option.none<SongChart>()
       }
+      const hand = handChart === undefined ? undefined : yield* Effect.result(handChart(videoId))
+      if (hand !== undefined && Result.isSuccess(hand) && Option.isSome(hand.success)) {
+        const chart = compact(hand.success.value)
+        yield* cache
+          .writeText(videoId, CHART_FILE, chartText(chart, chart.lines.length > 0, now()))
+          .pipe(Effect.catch((message) => Effect.logWarning("Couldn't keep the song's chart", videoId, message)))
+        return Option.some(chart)
+      }
+      if (hand !== undefined && Result.isFailure(hand)) {
+        yield* Effect.logWarning(
+          "Hand-made charts couldn't be looked up; charting from the vocals",
+          videoId,
+          hand.failure
+        )
+      }
       const lyrics = yield* Effect.result(lyricsOf(videoId))
       const lines = Result.isSuccess(lyrics) ? Option.getOrNull(lyrics.success) : null
       // What the alignment model heard, when it ran: the words are lined up with it.
       const letters = Option.getOrNull(Option.flatMap(yield* cache.readText(videoId, LETTERS_FILE), lettersFrom))
       const heardNotes = yield* heardNotesOf(videoId, maybeTrack.value, letters)
       const chart = compact(chartOf(maybeTrack.value, lines, letters, heardNotes))
-      if (Result.isSuccess(lyrics)) {
+      // Kept only when the lyrics and the hand-made charts were looked up: else the next ask tries again.
+      if (Result.isSuccess(lyrics) && (hand === undefined || Result.isSuccess(hand))) {
         yield* cache
           .writeText(videoId, CHART_FILE, chartText(chart, lines !== null, now()))
           .pipe(Effect.catch((message) => Effect.logWarning("Couldn't keep the song's chart", videoId, message)))
-      } else {
+      } else if (Result.isFailure(lyrics)) {
         yield* Effect.logWarning("Charting without lyrics for now: they couldn't be looked up", videoId, lyrics.failure)
       }
       return Option.some(chart)

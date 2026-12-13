@@ -56,3 +56,16 @@ export const NoteRunnerArgs = Schema.Struct({
 })
 export type NoteRunnerArgs = typeof NoteRunnerArgs.Type
 export const NoteRunnerArgsJson = Schema.fromJsonString(NoteRunnerArgs)
+
+/**
+ * What the server hands the hand-chart runner (`handChartRunner.ts`): a made
+ * track's pitch track and a hand-made UltraStar chart, lined up and judged
+ * into `out`.
+ */
+export const HandChartRunnerArgs = Schema.Struct({
+  pitch: Schema.String,
+  chart: Schema.String,
+  out: Schema.String
+})
+export type HandChartRunnerArgs = typeof HandChartRunnerArgs.Type
+export const HandChartRunnerArgsJson = Schema.fromJsonString(HandChartRunnerArgs)

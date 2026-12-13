@@ -170,6 +170,24 @@ describe("TvShell", () => {
     })
   )
 
+  it.effect("credits the person who charted the song by hand", () =>
+    Effect.gen(function* () {
+      const s = yield* HtmlScene.make(TvShellNoDeps, { joinUrl })
+      s.expectMount(idleMount)
+        .loaded("playback", idle)
+        .loaded("queue", singing([entry("e1", "Jed", africa)]))
+        .expectMount(FollowSongClock({ videoId: africa.videoId, lines: [] }))
+        .loaded("lyrics", africaLyrics)
+        .expectMount(FollowSongClock({ videoId: africa.videoId, lines: timedLines(africaLyrics.lines, 240) }))
+        .expect(Locator.inside(lyricsPanel, Locator.text("Chart by", { exact: false })))
+        .toHaveCount(0)
+        .loaded("chart", { ...africaChart, madeBy: "TeLiXj" })
+        .expectMount(FollowSongClock({ videoId: africa.videoId, lines: chartLines(africaChart) }))
+        .expect(Locator.inside(lyricsPanel, Locator.text("Chart by TeLiXj")))
+        .toExist()
+    })
+  )
+
   it.effect("counts the singer in, then shows them singing, paused and finished", () =>
     Effect.gen(function* () {
       const jed = entry("e1", "Jed", africa)

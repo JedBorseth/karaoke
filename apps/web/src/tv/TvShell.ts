@@ -297,6 +297,8 @@ const LyricsPanel = (
   const { entry, lyrics, chart, status, countingIn } = options
   const lines = entry === undefined ? [] : lyricLinesOf(entry, lyrics, chart)
   const note = entry === undefined ? undefined : playbackNote(status, entry, countingIn)
+  // A song played from a person's chart credits them.
+  const madeBy = AsyncResult.isSuccess(chart) ? chart.value.madeBy : undefined
   return h.section
     .attrs({ "aria-label": "Lyrics", [PROTECT_ATTRIBUTE]: "" })
     .class("lyrics-panel flex shrink-0 flex-col gap-4 rounded-[2rem] bg-stage/75 px-12 pt-6 pb-5")
@@ -319,6 +321,7 @@ const LyricsPanel = (
             .attrs({ role: "progressbar", "aria-label": "Song progress" })
             .class("song-progress h-1.5 flex-1 overflow-hidden rounded-full bg-white/10")
             .children(h.div.class("song-progress-fill h-full rounded-full")),
+          madeBy !== undefined && h.p.class("shrink-0 text-xl text-white/50").children(`Chart by ${madeBy}`),
           note !== undefined &&
             h.p
               .attr("role", "status")

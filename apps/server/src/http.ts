@@ -11,6 +11,7 @@ import { AudioRoutes } from "./audio/routes.ts"
 import { Catalog } from "./catalog/index.ts"
 import { Database } from "./db/Database.ts"
 import { ChartLyrics } from "./karaoke/charts.ts"
+import { HandCharts } from "./karaoke/handCharts.ts"
 import { KaraokeJobs } from "./karaoke/jobs.ts"
 import { KeyShifts, KeyShiftsLive } from "./karaoke/keyService.ts"
 import { KaraokeHandlers } from "./karaoke/routes.ts"
@@ -211,7 +212,12 @@ const PrefetchHooks = Layer.mergeAll(
 const AudioLive = PrefetcherLive.pipe(
   Layer.provide(PrefetchHooks),
   Layer.provideMerge(KeyShiftsLive),
-  Layer.provideMerge(KaraokePrepLive.pipe(Layer.provide(ChartLyrics.layer))),
+  Layer.provideMerge(
+    KaraokePrepLive.pipe(
+      Layer.provide(ChartLyrics.layer),
+      Layer.provide(HandCharts.layer.pipe(Layer.provide(FetchHttpClient.layer)))
+    )
+  ),
   Layer.provideMerge(KaraokeJobs.layer),
   Layer.provideMerge(MusicVideosLayer.pipe(Layer.provide(VideoSearch.layer))),
   Layer.provideMerge(VideoStoreLive),

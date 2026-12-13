@@ -14,6 +14,7 @@ import {
   Option,
   Order,
   Path,
+  Result,
   Schema,
   Stream,
   SubscriptionRef
@@ -44,6 +45,8 @@ import {
   parseGpus,
   pickDevice
 } from "./device.ts"
+import { HandChartVerdict } from "./handChart.ts"
+import { HandCharts } from "./handCharts.ts"
 import { KaraokeJobs, KILL_GRACE } from "./jobs.ts"
 import { LETTERS_FILE, lettersModelOf } from "./letters.ts"
 import {
@@ -59,7 +62,13 @@ import {
   STEMS_MODEL
 } from "./model.ts"
 import { NOTE_MODEL_PATH, NOTES_FILE } from "./noteModel.ts"
-import { type ListenRunnerArgs, ListenRunnerArgsJson, NoteRunnerArgsJson, RunnerArgsJson } from "./runnerArgs.ts"
+import {
+  HandChartRunnerArgsJson,
+  type ListenRunnerArgs,
+  ListenRunnerArgsJson,
+  NoteRunnerArgsJson,
+  RunnerArgsJson
+} from "./runnerArgs.ts"
 import {
   initialState,
   nextJob,
@@ -150,6 +159,13 @@ const encodeRunnerArgs = Schema.encodeSync(RunnerArgsJson)
 const encodeShowRunnerArgs = Schema.encodeSync(ShowRunnerArgsJson)
 const encodeListenRunnerArgs = Schema.encodeSync(ListenRunnerArgsJson)
 const encodeNoteRunnerArgs = Schema.encodeSync(NoteRunnerArgsJson)
+const encodeHandChartRunnerArgs = Schema.encodeSync(HandChartRunnerArgsJson)
+const decodeVerdict = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.toCodecJson(HandChartVerdict)))
+/** The hand-made chart being tried for a song, and what the runner made of it. */
+const HAND_CHART_FILE = "hand-chart.txt"
+const HAND_VERDICT_FILE = "hand-chart.json"
+/** The longest lining up a hand-made chart may take: a few seconds, more on a busy box. */
+const HAND_CHART_TIMEOUT = Duration.minutes(2)
 /** The longest tracking one song's pitch again may take: seconds, but a busy box can stretch it. */
 const REPITCH_TIMEOUT = Duration.minutes(5)
 /** The longest hearing a song's notes may take: a second or two, more on a busy box. */
@@ -197,6 +213,7 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
     const store = yield* AudioStore
     const queue = yield* Queue
     const lyrics = yield* ChartLyrics
+    const handCharts = yield* HandCharts
     const jobs = yield* KaraokeJobs
 
     const dataDir = yield* Config.String("KARAOKE_DATA_DIR").pipe(Config.withDefault("./data"))
@@ -494,17 +511,10 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         yield* Effect.logInfo("Tracked the vocals' pitch again with SwiftF0", videoId)
       })
 
-    /** Hears a made track's notes with the note model, in a process of its own (`noteRunner.ts`). */
-    const hearNotes = (videoId: string) =>
+    /** Runs one of the small runners (`<name>.ts` here) at low priority, in a process of its own. */
+    const runQuietly = (name: string, args: string) =>
       Effect.gen(function* () {
-        const runner = fileURLToPath(new URL("./noteRunner.ts", import.meta.url))
-        const args = encodeNoteRunnerArgs({
-          model: NOTE_MODEL_PATH,
-          pitch: path.join(directory, videoId, PITCH_FILE),
-          letters: path.join(directory, videoId, LETTERS_FILE),
-          out: path.join(directory, videoId, NOTES_FILE),
-          threads
-        })
+        const runner = fileURLToPath(new URL(`./${name}`, import.meta.url))
         const handle = yield* spawner.spawn(
           ChildProcess.make("nice", ["-n", "19", process.execPath, runner, args], {
             env: runnerEnv,
@@ -519,12 +529,63 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         if (exitCode !== 0) return yield* Effect.fail(`exit ${exitCode}: ${log.trim().slice(-300)}`)
       }).pipe(
         Effect.scoped,
-        Effect.catchTag("PlatformError", (error) => Effect.fail(error.message)),
+        Effect.catchTag("PlatformError", (error) => Effect.fail(error.message))
+      )
+
+    /** Hears a made track's notes with the note model, in a process of its own (`noteRunner.ts`). */
+    const hearNotes = (videoId: string) =>
+      runQuietly(
+        "noteRunner.ts",
+        encodeNoteRunnerArgs({
+          model: NOTE_MODEL_PATH,
+          pitch: path.join(directory, videoId, PITCH_FILE),
+          letters: path.join(directory, videoId, LETTERS_FILE),
+          out: path.join(directory, videoId, NOTES_FILE),
+          threads
+        })
+      ).pipe(
         Effect.timeoutOrElse({ duration: HEAR_NOTES_TIMEOUT, orElse: () => Effect.fail("it took too long") }),
         Effect.withSpan("KaraokePrep.hearNotes", { attributes: { videoId } })
       )
 
-    const charts = makeChartStore(cache, lyrics.lines, () => Date.now(), repitch, hearNotes)
+    /**
+     * The song's chart from the first hand-made chart that fits it, lined up
+     * and judged in a process of its own (`handChartRunner.ts`); none when no
+     * chart may be the song or none fits. Fails only when the charts couldn't
+     * be looked up.
+     */
+    const handChart = (videoId: string) =>
+      Effect.gen(function* () {
+        for (const { entry, text } of yield* handCharts.candidates(videoId)) {
+          const judged = yield* Effect.gen(function* () {
+            yield* cache.writeText(videoId, HAND_CHART_FILE, text)
+            yield* runQuietly(
+              "handChartRunner.ts",
+              encodeHandChartRunnerArgs({
+                pitch: path.join(directory, videoId, PITCH_FILE),
+                chart: path.join(directory, videoId, HAND_CHART_FILE),
+                out: path.join(directory, videoId, HAND_VERDICT_FILE)
+              })
+            ).pipe(
+              Effect.timeoutOrElse({ duration: HAND_CHART_TIMEOUT, orElse: () => Effect.fail("it took too long") })
+            )
+            const verdict = Option.flatMap(yield* cache.readText(videoId, HAND_VERDICT_FILE), decodeVerdict)
+            if (Option.isNone(verdict)) return yield* Effect.fail("it answered nothing readable")
+            return verdict.value
+          }).pipe(Effect.result)
+          if (Result.isFailure(judged)) {
+            yield* Effect.logWarning("Couldn't line up a hand-made chart", videoId, entry.id, judged.failure)
+          } else if (judged.success._tag === "Fits") {
+            yield* Effect.logInfo("Charted from a hand-made chart", videoId, entry.id)
+            return Option.some<SongChart>(judged.success.chart)
+          } else {
+            yield* Effect.logInfo("A hand-made chart doesn't fit this copy", videoId, entry.id, judged.success.reason)
+          }
+        }
+        return Option.none<SongChart>()
+      }).pipe(Effect.withSpan("KaraokePrep.handChart", { attributes: { videoId } }))
+
+    const charts = makeChartStore(cache, lyrics.lines, () => Date.now(), repitch, hearNotes, handChart)
 
     const setProgress = (videoId: string, progress: number) =>
       update((s) => ({ ...s, working: Option.some({ videoId, progress }) }))
