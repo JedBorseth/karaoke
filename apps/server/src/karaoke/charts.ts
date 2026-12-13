@@ -5,7 +5,8 @@ import { MATCHER_VERSION, plainTitle, queryOf } from "../lyrics/lrclib.ts"
 import { TimedLyrics } from "../lyrics/service.ts"
 import type { KaraokeCache } from "./cache.ts"
 import { chartOf, type SongChart } from "./chart.ts"
-import { LETTERS_FILE, lettersFrom } from "./letters.ts"
+import { LETTERS_FILE, type Letters, lettersFrom } from "./letters.ts"
+import { type HeardNotes, heardNotesFrom, NOTES_FILE, noteSourceOf } from "./noteModel.ts"
 import { isCurrentTracker, type PitchTrack, pitchTrackOf } from "./track.ts"
 
 /*
@@ -22,10 +23,14 @@ import { isCurrentTracker, type PitchTrack, pitchTrackOf } from "./track.ts"
  * A track whose pitch was tracked by YIN (before SwiftF0) has its vocals
  * tracked again first (`repitch`), when the store is given a way to: a few
  * seconds, once a song. If that fails, it is charted from the YIN track.
+ *
+ * The notes are the note model's (`noteModel.ts`) when the store is given a
+ * way to hear them (`hearNotes`): about a second and a half a song, once,
+ * kept as `notes.json`. If that fails, the rules chart them.
  */
 
 /** Changes when charts come out differently, so kept ones are made again. */
-export const CHART_VERSION = 5
+export const CHART_VERSION = 6
 
 export const CHART_FILE = "chart.json"
 export const PITCH_FILE = "pitch.json"
@@ -151,7 +156,9 @@ export const makeChartStore = (
   lyricsOf: ChartLyrics["Service"]["lines"],
   now: () => number,
   /** Tracks a made track's vocals again with the current pitch tracker, into its `pitch.json`. */
-  repitch?: (videoId: string) => Effect.Effect<void, string>
+  repitch?: (videoId: string) => Effect.Effect<void, string>,
+  /** Hears a made track's notes with the note model (`noteModel.ts`), into its `notes.json`. */
+  hearNotes?: (videoId: string) => Effect.Effect<void, string>
 ): ChartStore => {
   const readTrack = (videoId: string) => Effect.map(cache.readText(videoId, PITCH_FILE), Option.map(pitchTrackOf))
 
@@ -174,6 +181,28 @@ export const makeChartStore = (
       return Option.isSome(again) && Option.isSome(again.value) ? again : read
     })
 
+  /**
+   * What the note model heard in the song, heard now when it hasn't been, or
+   * was from another pitch track, other letters or by another model. None
+   * without the model, or when it fails: the rules chart the notes.
+   */
+  const heardNotesOf = (videoId: string, track: PitchTrack, letters: Letters | null) =>
+    Effect.gen(function* () {
+      if (hearNotes === undefined) return null
+      const source = noteSourceOf(track, letters)
+      const read = Effect.map(cache.readText(videoId, NOTES_FILE), (text) =>
+        Option.getOrNull(Option.flatMap(text, (kept) => heardNotesFrom(kept, source)))
+      )
+      const kept: HeardNotes | null = yield* read
+      if (kept !== null) return kept
+      const heard = yield* Effect.result(hearNotes(videoId))
+      if (heard._tag === "Failure") {
+        yield* Effect.logWarning("Hearing the notes failed; charting them by the rules", videoId, heard.failure)
+        return null
+      }
+      return yield* read
+    })
+
   const make = (videoId: string) =>
     Effect.gen(function* () {
       const maybeRead = yield* trackOf(videoId)
@@ -187,7 +216,8 @@ export const makeChartStore = (
       const lines = Result.isSuccess(lyrics) ? Option.getOrNull(lyrics.success) : null
       // What the alignment model heard, when it ran: the words are lined up with it.
       const letters = Option.getOrNull(Option.flatMap(yield* cache.readText(videoId, LETTERS_FILE), lettersFrom))
-      const chart = compact(chartOf(maybeTrack.value, lines, letters))
+      const heardNotes = yield* heardNotesOf(videoId, maybeTrack.value, letters)
+      const chart = compact(chartOf(maybeTrack.value, lines, letters, heardNotes))
       if (Result.isSuccess(lyrics)) {
         yield* cache
           .writeText(videoId, CHART_FILE, chartText(chart, lines !== null, now()))

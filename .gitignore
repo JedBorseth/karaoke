@@ -7,4 +7,6 @@ dist/
 data/
 # Exported separation models (scripts/export-karaoke-model.sh); never commit.
 *.onnx
+# The note model is ours and small (scripts/notes/README.md): it is kept.
+!apps/server/models/notes-*.onnx
 __pycache__/

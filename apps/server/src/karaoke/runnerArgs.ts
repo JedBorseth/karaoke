@@ -41,3 +41,18 @@ export const ListenRunnerArgs = Schema.Struct({
 })
 export type ListenRunnerArgs = typeof ListenRunnerArgs.Type
 export const ListenRunnerArgsJson = Schema.fromJsonString(ListenRunnerArgs)
+
+/**
+ * What the server hands the note runner (`noteRunner.ts`): a made track's
+ * pitch track and, when it has them, its letters, heard by the note model
+ * into `out` (`notes.json`).
+ */
+export const NoteRunnerArgs = Schema.Struct({
+  model: Schema.String,
+  pitch: Schema.String,
+  letters: Schema.optional(Schema.String),
+  out: Schema.String,
+  threads: Schema.Int.check(Schema.isGreaterThan(0))
+})
+export type NoteRunnerArgs = typeof NoteRunnerArgs.Type
+export const NoteRunnerArgsJson = Schema.fromJsonString(NoteRunnerArgs)

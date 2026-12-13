@@ -58,7 +58,8 @@ import {
   PITCH_MODEL,
   STEMS_MODEL
 } from "./model.ts"
-import { type ListenRunnerArgs, ListenRunnerArgsJson, RunnerArgsJson } from "./runnerArgs.ts"
+import { NOTE_MODEL_PATH, NOTES_FILE } from "./noteModel.ts"
+import { type ListenRunnerArgs, ListenRunnerArgsJson, NoteRunnerArgsJson, RunnerArgsJson } from "./runnerArgs.ts"
 import {
   initialState,
   nextJob,
@@ -148,8 +149,11 @@ class SeparationError extends Schema.TaggedError<SeparationError>()("SeparationE
 const encodeRunnerArgs = Schema.encodeSync(RunnerArgsJson)
 const encodeShowRunnerArgs = Schema.encodeSync(ShowRunnerArgsJson)
 const encodeListenRunnerArgs = Schema.encodeSync(ListenRunnerArgsJson)
+const encodeNoteRunnerArgs = Schema.encodeSync(NoteRunnerArgsJson)
 /** The longest tracking one song's pitch again may take: seconds, but a busy box can stretch it. */
 const REPITCH_TIMEOUT = Duration.minutes(5)
+/** The longest hearing a song's notes may take: a second or two, more on a busy box. */
+const HEAR_NOTES_TIMEOUT = Duration.minutes(2)
 const decodeAnalysis = Schema.decodeUnknownEffect(AnalysisJson)
 
 /** `known` with each fact's song added or dropped by `has`. */
@@ -490,7 +494,37 @@ export const KaraokePrepLive = Layer.effect(KaraokePrep)(
         yield* Effect.logInfo("Tracked the vocals' pitch again with SwiftF0", videoId)
       })
 
-    const charts = makeChartStore(cache, lyrics.lines, () => Date.now(), repitch)
+    /** Hears a made track's notes with the note model, in a process of its own (`noteRunner.ts`). */
+    const hearNotes = (videoId: string) =>
+      Effect.gen(function* () {
+        const runner = fileURLToPath(new URL("./noteRunner.ts", import.meta.url))
+        const args = encodeNoteRunnerArgs({
+          model: NOTE_MODEL_PATH,
+          pitch: path.join(directory, videoId, PITCH_FILE),
+          letters: path.join(directory, videoId, LETTERS_FILE),
+          out: path.join(directory, videoId, NOTES_FILE),
+          threads
+        })
+        const handle = yield* spawner.spawn(
+          ChildProcess.make("nice", ["-n", "19", process.execPath, runner, args], {
+            env: runnerEnv,
+            extendEnv: true,
+            forceKillAfter: KILL_GRACE
+          })
+        )
+        const [log, exitCode] = yield* Effect.all(
+          [handle.stderr.pipe(Stream.decodeText(), Stream.mkString), handle.exitCode, Stream.runDrain(handle.stdout)],
+          { concurrency: "unbounded" }
+        )
+        if (exitCode !== 0) return yield* Effect.fail(`exit ${exitCode}: ${log.trim().slice(-300)}`)
+      }).pipe(
+        Effect.scoped,
+        Effect.catchTag("PlatformError", (error) => Effect.fail(error.message)),
+        Effect.timeoutOrElse({ duration: HEAR_NOTES_TIMEOUT, orElse: () => Effect.fail("it took too long") }),
+        Effect.withSpan("KaraokePrep.hearNotes", { attributes: { videoId } })
+      )
+
+    const charts = makeChartStore(cache, lyrics.lines, () => Date.now(), repitch, hearNotes)
 
     const setProgress = (videoId: string, progress: number) =>
       update((s) => ({ ...s, working: Option.some({ videoId, progress }) }))

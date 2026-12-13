@@ -5,6 +5,7 @@ import { transposeSemitones } from "@karaoke/dsp"
 import { type AlignedLine, type AlignedLyrics, alignLyrics, wordsOf } from "./align.ts"
 import type { Letters } from "./letters.ts"
 import { endWhereFading } from "./noteEnds.ts"
+import { type HeardNotes, notesFrom } from "./noteModel.ts"
 import { segmentNotes } from "./segment.ts"
 import { fitNotesToSyllables } from "./syllableFit.ts"
 import { notesOfSyllables, startingWhereSung, syllablesSung } from "./syllableNotes.ts"
@@ -444,18 +445,30 @@ export type SongChart = Omit<Chart, "videoId" | "keyShift">
 /**
  * The chart of a song in its own key: its notes, and its lines when it has
  * timed lyrics, lined up with the singing when the vocals' `letters` were
- * heard. The notes, in three steps, each a seam another source can take:
+ * heard.
+ *
+ * The notes are the note model's when it heard the song (`heardNotes`,
+ * `noteModel.ts`): it learned from hand-made charts what to chart, and
+ * comes closest to them (75.0 against 71.2 F1, 79.4 against 76.4 game F on
+ * the bench). Its notes get only the rules' last clean-up: octave slips put
+ * right and strays dropped. Without it, the rules chart them, in three
+ * steps:
  *
  * 1. the notes heard in the vocals alone (`notesOf`);
  * 2. where the lyrics were lined up, those fitted to the sung syllables
  *    (`syllableFit.ts`);
  * 3. octave slips and strays put right (`fixOctaveSlips`, `fixStrays`), and
  *    each note ended where its sound fades (`noteEnds.ts`).
+ *
+ * The words are lined up with the rules' notes either way: lining them up
+ * with the model's is no better (79.4 against 79.8 within 150 ms, held-out
+ * songs).
  */
 export const chartOf = (
   track: PitchTrack,
   lyricLines: ReadonlyArray<LyricLine> | null,
-  letters: Letters | null = null
+  letters: Letters | null = null,
+  heardNotes: HeardNotes | null = null
 ): SongChart => {
   const heard = notesOf(track)
   const durationSeconds = track.midi.length / track.frameRate
@@ -471,17 +484,21 @@ export const chartOf = (
   const sung = lyricLines === null || heardLetters === undefined ? [] : syllablesSung(lyricLines, heardLetters, track)
   const aligned = heardLetters === undefined ? undefined : startingWhereSung(heardLetters, sung)
   const timed = lyricLines === null ? [] : sourcedLines(lyricLines, heard, durationSeconds, aligned)
-  const { notes: own, claimed } = notesOfSyllables(track, sung, tuningOf(heard), { unpitched: false })
-  const fitted = fitNotesToSyllables(
-    track,
-    heard,
-    sung,
-    own,
-    claimed,
-    timed.map(({ line, found }) => ({ startSeconds: line.startSeconds, endSeconds: line.endSeconds, found }))
-  )
-  // The tracker's octave errors are put right among the syllables' notes too; none is dropped: its syllable is sung.
-  const notes = endWhereFading(fixStrays(fixOctaveSlips(fitted), false), track)
+  const byRules = () => {
+    const { notes: own, claimed } = notesOfSyllables(track, sung, tuningOf(heard), { unpitched: false })
+    const fitted = fitNotesToSyllables(
+      track,
+      heard,
+      sung,
+      own,
+      claimed,
+      timed.map(({ line, found }) => ({ startSeconds: line.startSeconds, endSeconds: line.endSeconds, found }))
+    )
+    // The tracker's octave errors are put right among the syllables' notes too; none is dropped: its syllable is sung.
+    return endWhereFading(fixStrays(fixOctaveSlips(fitted), false), track)
+  }
+  // Ending the model's notes where the sound fades, or fitting them to the syllables, makes them no better.
+  const notes = heardNotes === null ? byRules() : fixStrays(fixOctaveSlips(notesFrom(heardNotes, track)))
   const lengths = notes.map((note) => note.endSeconds - note.startSeconds)
   const pitches = notes.map((note) => note.midi)
   return {
