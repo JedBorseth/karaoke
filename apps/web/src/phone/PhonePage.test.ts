@@ -33,9 +33,13 @@ describe("PhonePage", () => {
       s.loaded("scores", noScores).loaded("songs", [africa]).loaded("queue", queueState([]))
       s.send(PhonePageMessage.ClickedAddSong({ songId: africa.videoId, title: africa.title }))
       assert.deepStrictEqual(s.model.notice, { tone: "error", text: "Enter your name first." })
+      // Typing one answers it.
       s.send(PhonePageMessage.UpdatedSinger({ name: "  Jed  " }))
-        .send(PhonePageMessage.ClickedAddSong({ songId: africa.videoId, title: africa.title }))
-        .expectExact(EnqueueSong, SaveSingerName)
+      assert.isNull(s.model.notice)
+      s.send(PhonePageMessage.ClickedAddSong({ songId: africa.videoId, title: africa.title })).expectExact(
+        EnqueueSong,
+        SaveSingerName
+      )
       // The name is trimmed for the queue and for the next visit.
       assert.deepStrictEqual(s.pending[0]?.command.args, { singer: "Jed", songId: africa.videoId, keyShift: 0 })
       assert.deepStrictEqual(s.pending[1]?.command.args, { name: "Jed" })

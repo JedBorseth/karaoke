@@ -492,8 +492,9 @@ const phonePageView = PhonePageDef.view((h, model) => {
       h.p
         .attr("role", model.notice.tone === "error" ? "alert" : "status")
         .class(
-          "rounded-2xl px-4 py-3 font-semibold",
-          model.notice.tone === "error" ? "bg-red-500/20 text-red-200" : "bg-emerald-500/20 text-emerald-200"
+          // Stays in sight, and readable over the songs, for someone adding one from far down the list.
+          "sticky top-3 z-10 rounded-2xl px-4 py-3 font-semibold shadow-xl",
+          model.notice.tone === "error" ? "bg-red-950 text-red-200" : "bg-emerald-950 text-emerald-200"
         )
         .children(model.notice.text),
 
@@ -566,7 +567,7 @@ const moveBy = (state: QueueState | undefined, id: QueueEntryId, direction: -1 |
 export const PhonePageNoDeps = PhonePageDef.make({
   init: ($) => ({ singer: $.props.initialSinger, search: "", keyShift: 0, notice: null }),
   update: {
-    UpdatedSinger: ($, { name }) => $.evolve({ singer: name }),
+    UpdatedSinger: ($, { name }) => $.evolve({ singer: name, notice: null }),
     UpdatedSearch: ($, { text }) => $.evolve({ search: text }),
     ClickedStepKey: ($, { step }) => $.evolve({ keyShift: stepKey($.model.keyShift, step) }),
     ClickedAddSong: ($, { songId }) => {
