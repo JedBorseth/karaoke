@@ -17,7 +17,7 @@ export interface RoomIrOptions {
   readonly durationSec?: number
   /** RT60 decay time in seconds (time to drop 60 dB). Default: 1.1 s. */
   readonly decaySec?: number
-  /** Pre-delay before the room reflections start, in seconds. Default: 18 ms. */
+  /** Pre-delay before the room reflections start, in seconds. Default: none. */
   readonly preDelaySec?: number
   /** One-pole low-pass damping frequency in Hz to keep reverb warm. Default: 5500 Hz. */
   readonly dampingHz?: number
@@ -49,25 +49,30 @@ interface EarlyReflection {
   readonly rightGain: number
 }
 
+/**
+ * The first echoes, all within 15 ms. The singer hears their voice 20 ms or
+ * more late already (mic to speakers through the browser), so a gap before
+ * the room or echoes spread further out sound like lag, not like space.
+ */
 const earlyReflections: ReadonlyArray<EarlyReflection> = [
-  { timeSec: 0.004, leftGain: 0.42, rightGain: 0.16 },
-  { timeSec: 0.011, leftGain: 0.14, rightGain: 0.36 },
-  { timeSec: 0.019, leftGain: 0.31, rightGain: 0.18 },
-  { timeSec: 0.027, leftGain: 0.15, rightGain: 0.28 },
-  { timeSec: 0.036, leftGain: 0.22, rightGain: 0.14 },
-  { timeSec: 0.044, leftGain: 0.12, rightGain: 0.19 }
+  { timeSec: 0.001, leftGain: 0.42, rightGain: 0.16 },
+  { timeSec: 0.0037, leftGain: 0.14, rightGain: 0.36 },
+  { timeSec: 0.0061, leftGain: 0.31, rightGain: 0.18 },
+  { timeSec: 0.0089, leftGain: 0.15, rightGain: 0.28 },
+  { timeSec: 0.0118, leftGain: 0.22, rightGain: 0.14 },
+  { timeSec: 0.0147, leftGain: 0.12, rightGain: 0.19 }
 ]
 
 /**
  * Generates a synthetic stereo room impulse response for Web Audio's
- * `ConvolverNode`: short pre-delay, sparse stereo early reflections, and an
+ * `ConvolverNode`: optional pre-delay, sparse stereo early reflections, and an
  * exponentially decaying low-pass damped diffuse tail.
  */
 export const generateRoomIr = (options: RoomIrOptions): StereoIr => {
   const sampleRate = Math.max(8000, Math.round(options.sampleRate))
   const durationSec = Math.max(0.05, options.durationSec ?? 1.2)
   const decaySec = Math.max(0.05, options.decaySec ?? 1.1)
-  const preDelaySec = Math.max(0, Math.min(durationSec * 0.5, options.preDelaySec ?? 0.018))
+  const preDelaySec = Math.max(0, Math.min(durationSec * 0.5, options.preDelaySec ?? 0))
   const dampingHz = Math.max(200, Math.min(sampleRate * 0.45, options.dampingHz ?? 5500))
   const seed = options.seed ?? 0x6b617261
 

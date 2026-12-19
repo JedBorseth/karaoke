@@ -18,7 +18,7 @@ import { canStepKey, keyLabel, stepKey } from "../domain/Key.ts"
 import { type PrepLabel, prepLabel } from "../domain/Prep.ts"
 import { sameSinger } from "../domain/Queue.ts"
 import { describeStatus, singerStatus, upNext } from "../domain/Session.ts"
-import { songByline } from "../domain/Song.ts"
+import { coverStyle, songByline } from "../domain/Song.ts"
 import { HighScores } from "../queries/HighScores.ts"
 import { LiveQueue } from "../queries/LiveQueue.ts"
 import { SearchSongs } from "../queries/SearchSongs.ts"
@@ -233,9 +233,7 @@ const SongRow = (h: Html.H<PhonePageMessage>, song: Song) =>
     .class("flex items-center gap-3 rounded-2xl bg-panel px-4 py-3")
     .children(
       song.artworkUrl !== undefined &&
-        h.img
-          .attrs({ src: song.artworkUrl, alt: "", loading: "lazy" })
-          .class("h-12 w-12 shrink-0 rounded-lg object-cover"),
+        h.div.style(coverStyle(song.artworkUrl)).class("h-12 w-12 shrink-0 rounded-lg bg-white/10 bg-cover bg-center"),
       h.div
         .class("min-w-0 flex-1")
         .children(
@@ -494,8 +492,9 @@ const phonePageView = PhonePageDef.view((h, model) => {
       h.p
         .attr("role", model.notice.tone === "error" ? "alert" : "status")
         .class(
-          "rounded-2xl px-4 py-3 font-semibold",
-          model.notice.tone === "error" ? "bg-red-500/20 text-red-200" : "bg-emerald-500/20 text-emerald-200"
+          // Stays in sight, and readable over the songs, for someone adding one from far down the list.
+          "sticky top-3 z-10 rounded-2xl px-4 py-3 font-semibold shadow-xl",
+          model.notice.tone === "error" ? "bg-red-950 text-red-200" : "bg-emerald-950 text-emerald-200"
         )
         .children(model.notice.text),
 
@@ -568,7 +567,7 @@ const moveBy = (state: QueueState | undefined, id: QueueEntryId, direction: -1 |
 export const PhonePageNoDeps = PhonePageDef.make({
   init: ($) => ({ singer: $.props.initialSinger, search: "", keyShift: 0, notice: null }),
   update: {
-    UpdatedSinger: ($, { name }) => $.evolve({ singer: name }),
+    UpdatedSinger: ($, { name }) => $.evolve({ singer: name, notice: null }),
     UpdatedSearch: ($, { text }) => $.evolve({ search: text }),
     ClickedStepKey: ($, { step }) => $.evolve({ keyShift: stepKey($.model.keyShift, step) }),
     ClickedAddSong: ($, { songId }) => {

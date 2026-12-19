@@ -87,6 +87,21 @@ describe("generateRoomIr", () => {
     assert.isBelow(stereoCorr, 0.5)
     assert.isBelow(peak, 1.0)
   })
+
+  it("is at full strength within 10 ms of the voice by default", () => {
+    const sampleRate = 48_000
+    const { left, right } = generateRoomIr({ sampleRate })
+    const rms = (fromMs: number, toMs: number) => {
+      const from = Math.round((fromMs * sampleRate) / 1000)
+      const to = Math.round((toMs * sampleRate) / 1000)
+      let sum = 0
+      for (let i = from; i < to; i++) sum += (left[i] ?? 0) ** 2 + (right[i] ?? 0) ** 2
+      return Math.sqrt(sum / (to - from))
+    }
+
+    assert.isAbove(rms(0, 2), 0.2 * rms(10, 60))
+    assert.isAbove(rms(2, 10), 0.7 * rms(10, 60))
+  })
 })
 
 describe("makeSoftClipCurve", () => {
