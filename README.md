@@ -236,6 +236,29 @@ home network, and don't expose it to the internet without a party code
 Without yt-dlp the server still starts; audio requests then answer 502 with
 the reason.
 
+### Run it as a service
+
+`scripts/deploy.sh` installs the server as a systemd user service that starts
+at boot, and updates it to the latest `main` when you run it again. It builds
+each release beside the live one, won't restart during someone's turn (unless
+you pass `--force`), and goes back to the release before if the new one
+doesn't answer. Settings go in `~/.config/karaoke/server.env`, data (songs,
+scores and `models/`) in `~/.local/share/karaoke/data`.
+
+```sh
+printf 'PORT=3000\nKARAOKE_CUDA_DIR=/path/to/cuda-libs\n' > ~/.config/karaoke/server.env
+scripts/deploy.sh
+loginctl enable-linger "$USER"             # keep it running while logged out
+journalctl --user -u karaoke.service -f    # its log
+```
+
+Browsers only give a page the microphones over HTTPS or on `localhost`. A TV
+that isn't the server box needs an HTTPS address, such as
+`tailscale serve --bg --https=3000 http://127.0.0.1:3000`, or the kiosk
+installer in [scripts/tv](scripts/tv/README.md). Pass the home network
+address for the QR code, so guests' phones can join:
+`https://<host>.ts.net:3000/tv?join=http://<address>:3000`.
+
 ### yt-dlp with the PO token plugin
 
 YouTube wants a proof-of-origin (PO) token. yt-dlp gets one from the
@@ -274,6 +297,7 @@ token server is unauthenticated, so keep it that way.
 | Variable                   | Default                                                      | Meaning                                                                                                                                            |
 | -------------------------- | ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PORT`                     | `3000`                                                       | HTTP port                                                                                                                                          |
+| `HOST`                     | every address                                                | Address to listen on; `0.0.0.0` for IPv4 only                                                                                                      |
 | `KARAOKE_CATALOG`          | `youtube`                                                    | Catalog backend: `youtube` (YouTube Music) or `memory` (offline seed)                                                                              |
 | `YTDLP_PATH`               | `yt-dlp`                                                     | yt-dlp executable                                                                                                                                  |
 | `YTDLP_JS_RUNTIME`         | `node`                                                       | JS runtime yt-dlp uses for YouTube's challenges (`--js-runtimes`)                                                                                  |

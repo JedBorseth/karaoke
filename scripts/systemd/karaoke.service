@@ -1,0 +1,23 @@
+# The karaoke server: API, web app, downloads and vocal separation.
+# Installed as a *user* unit by scripts/deploy.sh, which switches `current`
+# to each new release. Settings go in ~/.config/karaoke/server.env.
+[Unit]
+Description=Karaoke server
+After=network-online.target karaoke-pot.service
+
+[Service]
+WorkingDirectory=%h/.local/share/karaoke/current/apps/server
+# User units don't load your shell's PATH: yt-dlp is usually in ~/.local/bin.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PORT=3000
+Environment=HOST=0.0.0.0
+Environment=KARAOKE_DATA_DIR=%h/.local/share/karaoke/data
+EnvironmentFile=-%h/.config/karaoke/server.env
+ExecStart=/usr/bin/env node src/main.ts
+Restart=always
+RestartSec=3
+# Separation runs in child processes, which stop with the server.
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

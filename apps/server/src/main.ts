@@ -7,6 +7,8 @@ import { Routes } from "./http.ts"
 import { hasWebBuild, WebRoutes, webDistDir } from "./web.ts"
 
 const port = Number(process.env.PORT ?? 3000)
+// Every address unless HOST says otherwise (`0.0.0.0` leaves out IPv6, which a router may not firewall).
+const host = process.env.HOST
 
 const catalogMode = process.env.KARAOKE_CATALOG ?? "youtube"
 const CatalogLayer =
@@ -26,7 +28,7 @@ const Web = hasWebBuild(webDistDir)
 
 const HttpServerLive = HttpRouter.serve(Layer.mergeAll(Routes, Web)).pipe(
   Layer.provide(CatalogLayer),
-  Layer.provide(NodeHttpServer.layer(createServer, { port }))
+  Layer.provide(NodeHttpServer.layer(createServer, { port, host }))
 )
 
 Layer.launch(HttpServerLive).pipe(NodeRuntime.runMain)
