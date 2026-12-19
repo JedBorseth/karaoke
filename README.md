@@ -242,7 +242,9 @@ the reason.
 at boot, and updates it to the latest `main` when you run it again. It builds
 each release beside the live one, won't restart during someone's turn (unless
 you pass `--force`), and goes back to the release before if the new one
-doesn't answer. Settings go in `~/.config/karaoke/server.env`, data (songs,
+doesn't answer. Each run also updates the server's own copy of yt-dlp (when
+[uv](https://docs.astral.sh/uv/) is there): when songs or videos start failing
+with "403 Forbidden", run it again. Settings go in `~/.config/karaoke/server.env`, data (songs,
 scores and `models/`) in `~/.local/share/karaoke/data`.
 
 ```sh
@@ -254,10 +256,10 @@ journalctl --user -u karaoke.service -f    # its log
 
 Browsers only give a page the microphones over HTTPS or on `localhost`. A TV
 that isn't the server box needs an HTTPS address, such as
-`tailscale serve --bg --https=3000 http://127.0.0.1:3000`, or the kiosk
+`tailscale serve --bg --https=8443 http://127.0.0.1:3000`, or the kiosk
 installer in [scripts/tv](scripts/tv/README.md). Pass the home network
 address for the QR code, so guests' phones can join:
-`https://<host>.ts.net:3000/tv?join=http://<address>:3000`.
+`https://<host>.ts.net:8443/tv?join=http://<address>:3000`.
 
 ### yt-dlp with the PO token plugin
 
@@ -446,7 +448,7 @@ KARAOKE_EXPORT_WORK_DIR=/path/to/scratch KARAOKE_MODEL_DIR=<data>/models \
 A box with only "base" (`wav2vec2-base-960h-letters.onnx`, from before) keeps
 aligning with it until "large" is exported. Then each queued song "base"
 heard (or that has no letters) is heard again from its kept vocals in the
-background, in queue order between separations, and charted again; it stays
+background, in queue order after the separations, and charted again; it stays
 singable throughout.
 
 Without it the server still runs, logs that the lyrics are timed from LRCLIB

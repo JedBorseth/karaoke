@@ -7,8 +7,8 @@ After=network-online.target karaoke-pot.service
 
 [Service]
 WorkingDirectory=%h/.local/share/karaoke/current/apps/server
-# User units don't load your shell's PATH: yt-dlp is usually in ~/.local/bin.
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# The server's own yt-dlp first. User units don't load your shell's PATH.
+Environment=PATH=%h/.local/share/karaoke/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PORT=3000
 Environment=HOST=0.0.0.0
 Environment=KARAOKE_DATA_DIR=%h/.local/share/karaoke/data

@@ -357,18 +357,18 @@ describe("nextJob", () => {
     ...overrides
   })
 
-  it("works through the queue in order: a song's show before a later song's separation", () => {
-    const s = state({ queue: ["a", "b"], stored: new Set(["a", "b"]), ready: new Set(["a"]) })
-    assert.deepStrictEqual(Option.getOrNull(nextJob(s, 0, true)), { _tag: "Show", videoId: "a" })
-    assert.deepStrictEqual(Option.getOrNull(nextJob({ ...s, shown: new Set(["a"]) }, 0, true)), {
-      _tag: "Separate",
+  it("separates every song that can be before any show: a singer waits for one, not the other", () => {
+    const s = state({ queue: ["a", "b", "c"], stored: new Set(["a", "b"]), ready: new Set(["a"]) })
+    assert.deepStrictEqual(Option.getOrNull(nextJob(s, 0, true)), { _tag: "Separate", videoId: "b" })
+    assert.deepStrictEqual(Option.getOrNull(nextJob(s, 0, false)), { _tag: "Separate", videoId: "b" })
+    // "c" is still downloading, so it holds nothing up.
+    const separated = { ...s, ready: new Set(["a", "b"]) }
+    assert.deepStrictEqual(Option.getOrNull(nextJob(separated, 0, true)), { _tag: "Show", videoId: "a" })
+    assert.deepStrictEqual(Option.getOrNull(nextJob({ ...separated, shown: new Set(["a"]) }, 0, true)), {
+      _tag: "Show",
       videoId: "b"
     })
-  })
-
-  it("separates first when the show's models aren't there", () => {
-    const s = state({ queue: ["a", "b"], stored: new Set(["a", "b"]), ready: new Set(["a"]) })
-    assert.deepStrictEqual(Option.getOrNull(nextJob(s, 0, false)), { _tag: "Separate", videoId: "b" })
+    assert.isTrue(Option.isNone(nextJob(separated, 0, false)))
   })
 
   it("waits a while after a show fails, and does nothing while separating", () => {
@@ -385,8 +385,8 @@ describe("nextJob", () => {
   it("hears a made song's letters again when another alignment model heard them, before its show", () => {
     const large = "wav2vec2-large-960h"
     const s = state({
-      queue: ["a", "b", "c"],
-      stored: new Set(["a", "b", "c"]),
+      queue: ["a", "b"],
+      stored: new Set(["a", "b"]),
       ready: new Set(["a", "b"]),
       shown: new Set(["a"]),
       heardBy: new Map([
@@ -395,7 +395,7 @@ describe("nextJob", () => {
       ])
     })
     assert.deepStrictEqual(Option.getOrNull(nextJob(s, 0, true, large)), { _tag: "Listen", videoId: "b" })
-    // Without the show's models, still before the next separation; letters it never had are heard too.
+    // Without the show's models too, and for letters it never had.
     assert.deepStrictEqual(Option.getOrNull(nextJob({ ...s, heardBy: new Map([["a", large]]) }, 0, false, large)), {
       _tag: "Listen",
       videoId: "b"
@@ -404,6 +404,9 @@ describe("nextJob", () => {
     assert.deepStrictEqual(Option.getOrNull(nextJob(s, 0, true)), { _tag: "Show", videoId: "b" })
     const heard = { ...s, heardBy: new Map([...s.heardBy, ["b", large]]) }
     assert.deepStrictEqual(Option.getOrNull(nextJob(heard, 0, true, large)), { _tag: "Show", videoId: "b" })
+    // After the separations.
+    const another = { ...s, queue: ["a", "b", "c"], stored: new Set(["a", "b", "c"]) }
+    assert.deepStrictEqual(Option.getOrNull(nextJob(another, 0, true, large)), { _tag: "Separate", videoId: "c" })
     // A listen that just failed waits, as a show does.
     const failed = { ...s, listenFailures: new Map([["b", 0]]) }
     assert.deepStrictEqual(Option.getOrNull(nextJob(failed, 1000, true, large)), { _tag: "Show", videoId: "b" })

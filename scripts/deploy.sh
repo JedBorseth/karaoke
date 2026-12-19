@@ -12,6 +12,7 @@
 #
 #   ~/.local/share/karaoke/releases/<commit>   the last two releases
 #   ~/.local/share/karaoke/current             the live one
+#   ~/.local/share/karaoke/bin/yt-dlp          its own yt-dlp, updated here too
 #   ~/.local/share/karaoke/data                songs, charts, scores, models
 #   ~/.config/karaoke/server.env               settings (README "Environment")
 #
@@ -24,7 +25,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --force) force=1 ;;
     --ref) ref="${2:?--ref needs a branch or tag}"; shift ;;
-    -h | --help) sed -n '3,20s/^# \{0,1\}//p' "$0"; exit 0 ;;
+    -h | --help) sed -n '3,21s/^# \{0,1\}//p' "$0"; exit 0 ;;
     *) echo "$0: unknown option $1" >&2; exit 2 ;;
   esac
   shift
@@ -65,6 +66,22 @@ healthy() {
   return 1
 }
 
+# YouTube changes often, and only a recent yt-dlp keeps up (an old one's
+# downloads fail with "403 Forbidden"), so the server has its own copy,
+# brought up to date here. Its PO token plugin has to match the token server.
+update_ytdlp() {
+  if ! command -v uv >/dev/null; then
+    echo "uv isn't installed, so the server uses the yt-dlp on its PATH; keep that one up to date." >&2
+    return
+  fi
+  local pot
+  pot="$(curl -fs --max-time 3 http://127.0.0.1:4416/ping 2>/dev/null | sed -n 's/.*"version":"\([0-9.]*\)".*/\1/p')"
+  UV_TOOL_DIR="$root/tools" UV_TOOL_BIN_DIR="$root/bin" uv tool install --quiet --force --upgrade 'yt-dlp[default]' \
+    --with "bgutil-ytdlp-pot-provider${pot:+==$pot}" ||
+    { echo "Updating yt-dlp failed; the server keeps the one it has." >&2; return; }
+  echo "yt-dlp $("$root/bin/yt-dlp" --version)"
+}
+
 # Switches atomically: `current` always points at a whole release.
 switch_to() {
   ln -sfn "$1" "$root/current.next"
@@ -77,6 +94,7 @@ switch_to() {
 }
 
 check_idle
+update_ytdlp
 
 commit="$(git ls-remote "$repo" "refs/heads/$ref" "refs/tags/$ref" | head -1 | cut -f1)"
 [[ -n "$commit" ]] || { echo "No branch or tag $ref in $repo." >&2; exit 1; }

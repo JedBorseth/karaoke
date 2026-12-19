@@ -18,7 +18,7 @@ import { canStepKey, keyLabel, stepKey } from "../domain/Key.ts"
 import { type PrepLabel, prepLabel } from "../domain/Prep.ts"
 import { sameSinger } from "../domain/Queue.ts"
 import { describeStatus, singerStatus, upNext } from "../domain/Session.ts"
-import { songByline } from "../domain/Song.ts"
+import { coverStyle, songByline } from "../domain/Song.ts"
 import { HighScores } from "../queries/HighScores.ts"
 import { LiveQueue } from "../queries/LiveQueue.ts"
 import { SearchSongs } from "../queries/SearchSongs.ts"
@@ -233,9 +233,7 @@ const SongRow = (h: Html.H<PhonePageMessage>, song: Song) =>
     .class("flex items-center gap-3 rounded-2xl bg-panel px-4 py-3")
     .children(
       song.artworkUrl !== undefined &&
-        h.img
-          .attrs({ src: song.artworkUrl, alt: "", loading: "lazy" })
-          .class("h-12 w-12 shrink-0 rounded-lg object-cover"),
+        h.div.style(coverStyle(song.artworkUrl)).class("h-12 w-12 shrink-0 rounded-lg bg-white/10 bg-cover bg-center"),
       h.div
         .class("min-w-0 flex-1")
         .children(

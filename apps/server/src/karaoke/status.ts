@@ -140,12 +140,12 @@ const failedLately = (failures: ReadonlyMap<string, number>, videoId: string, no
 }
 
 /**
- * The next job, in queue order, so the next song up is heard again and
- * gets its show before a later one is separated: the first song that can
- * be separated (as `nextSong`), or that has a track and either letters
- * another model than `alignModel` (the one there now, if any) heard, or,
- * when `canShow` (the show's models are there), no show. A job that just
- * failed for a song isn't tried again for a while.
+ * The next job: separating a song whenever one can be (as `nextSong`), since
+ * a singer's turn waits for it, and nothing waits for the rest. Then, in
+ * queue order, the first song that has a track and either letters another
+ * model than `alignModel` (the one there now, if any) heard, or, when
+ * `canShow` (the show's models are there), no show. A job that just failed
+ * for a song isn't tried again for a while.
  */
 export const nextJob = (
   state: PrepState,
@@ -154,9 +154,9 @@ export const nextJob = (
   alignModel?: string
 ): Option.Option<PrepJob> => {
   if (Option.isSome(state.working)) return Option.none()
-  const separate = Option.getOrUndefined(nextSong(state, now))
+  const separate = nextSong(state, now)
+  if (Option.isSome(separate)) return Option.some({ _tag: "Separate", videoId: separate.value })
   for (const videoId of state.queue) {
-    if (videoId === separate) return Option.some({ _tag: "Separate", videoId })
     if (!state.ready.has(videoId)) continue
     if (
       alignModel !== undefined &&

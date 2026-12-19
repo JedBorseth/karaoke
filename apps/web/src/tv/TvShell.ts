@@ -16,7 +16,7 @@ import { chartLines, type TimedLine, timedLines } from "../domain/LyricTiming.ts
 import type { EngineStatus } from "../domain/Playback.ts"
 import { type PrepLabel, prepLabel } from "../domain/Prep.ts"
 import { upNext } from "../domain/Session.ts"
-import { songByline } from "../domain/Song.ts"
+import { coverStyle, songByline } from "../domain/Song.ts"
 import { LiveQueue } from "../queries/LiveQueue.ts"
 import { PartyInfo } from "../queries/PartyInfo.ts"
 import { SongChart, type SongChartError } from "../queries/SongChart.ts"
@@ -90,9 +90,9 @@ const SongCard = (h: H, stage: Exclude<Stage, { readonly _tag: "Idle" }>, now: n
   const { entry } = stage
   return h.div.class("mt-2 flex items-center gap-7").children(
     entry.song.artworkUrl !== undefined &&
-      h.img
-        .attrs({ src: entry.song.artworkUrl, alt: "" })
-        .class("h-28 w-28 shrink-0 rounded-2xl object-cover shadow-2xl ring-2 ring-white/15"),
+      h.div
+        .style(coverStyle(entry.song.artworkUrl))
+        .class("h-28 w-28 shrink-0 rounded-2xl bg-panel bg-cover bg-center shadow-2xl ring-2 ring-white/15"),
     h.div
       .class("min-w-0 flex-1")
       .children(
@@ -183,9 +183,9 @@ const UpNext = (h: H, entries: ReadonlyArray<QueueEntry>) =>
                 .class("flex min-w-0 shrink items-center gap-4 rounded-2xl bg-panel/85 py-2 pr-6 pl-2")
                 .children(
                   entry.song.artworkUrl !== undefined
-                    ? h.img
-                        .attrs({ src: entry.song.artworkUrl, alt: "" })
-                        .class("h-14 w-14 shrink-0 rounded-xl object-cover")
+                    ? h.div
+                        .style(coverStyle(entry.song.artworkUrl))
+                        .class("h-14 w-14 shrink-0 rounded-xl bg-white/10 bg-cover bg-center")
                     : h.span
                         .class("flex h-14 w-14 shrink-0 items-center justify-center text-2xl font-black text-white/40")
                         .children(String(index + 1)),
